@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Original app icon: a speech bubble with three dots. SVG-T friendly (no filters, no gradients). -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" baseProfile="tiny" width="88" height="88" viewBox="0 0 88 88">
+  <rect x="4" y="4" width="80" height="80" rx="18" ry="18" fill="#5865f2"/>
+  <path d="M22 26 h44 a8 8 0 0 1 8 8 v20 a8 8 0 0 1 -8 8 h-22 l-12 10 v-10 h-10 a8 8 0 0 1 -8 -8 v-20 a8 8 0 0 1 8 -8 z" fill="#ffffff"/>
+  <circle cx="32" cy="44" r="4.5" fill="#5865f2"/>
+  <circle cx="44" cy="44" r="4.5" fill="#5865f2"/>
+  <circle cx="56" cy="44" r="4.5" fill="#5865f2"/>
+</svg>

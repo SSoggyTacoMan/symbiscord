@@ -1,0 +1,20 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qml/main.qml</file>
+        <file>qml/Client.qml</file>
+        <file>qml/SetupPage.qml</file>
+        <file>qml/ServersPage.qml</file>
+        <file>qml/ChannelsPage.qml</file>
+        <file>qml/ChatPage.qml</file>
+        <file>qml/MessageDelegate.qml</file>
+        <file>qml/Badge.qml</file>
+        <file>qml/StatusPill.qml</file>
+        <file>qml/Skeleton.qml</file>
+        <file>qml/Haptics.qml</file>
+        <file>qml/Sound.qml</file>
+        <file>qml/js/theme.js</file>
+        <file>qml/js/util.js</file>
+        <file>qml/js/state.js</file>
+        <file>qml/sounds/ping.wav</file>
+    </qresource>
+</RCC>
