@@ -4,8 +4,9 @@ TEMPLATE = app
 TARGET = Symbiscord
 
 QT += declarative network
-CONFIG += qt-components mobility
-MOBILITY += feedback multimedia
+CONFIG += qt-components
+# QtMobility (feedback, multimedia) is only imported from QML at runtime and ships in
+# Belle's ROM; no C++ uses it, so no MOBILITY build config is needed.
 
 SOURCES += main.cpp
 RESOURCES += symbiscord.qrc

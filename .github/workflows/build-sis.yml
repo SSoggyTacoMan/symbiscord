@@ -1,0 +1,61 @@
+# Builds phone/ into an unsigned Symbiscord .sis for Symbian Belle (Nokia N8/E7).
+#
+# Manual only: Actions tab -> "Build .sis" -> Run workflow. It never runs on push.
+#
+# The toolchain (Qt 4.7.4 Symbian^3 SDK, GCCE 4.4.1 under Wine) is a COMMUNITY Docker
+# image, not an official Qt/Nokia artifact: no official Symbian SDK download exists anymore.
+# Containment: pinned by digest (can't change under us), no network inside the build
+# container, read-only repo token, throwaway GitHub runner, no secrets involved.
+name: Build .sis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TOOLCHAIN: docker.io/keinedx2/symbian-belle-buildtools@sha256:bdacb10911be4f7f48a01ffc079c768067d137813d321eb91d3e7275164b9b36
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Pull toolchain image
+        run: docker pull "$TOOLCHAIN"
+
+      - name: Show toolchain build script (for debugging the first runs)
+        run: |
+          docker run --rm --network none --entrypoint sh "$TOOLCHAIN" -c \
+            'ls -la /opt/toolchain; echo "------ build-project.sh ------"; cat /opt/toolchain/build-project.sh'
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cp -r phone work
+          mkdir -p out
+          docker run --rm --network none \
+            -v "$PWD/work:/project" -v "$PWD/out:/out" -w /project \
+            "$TOOLCHAIN" /project 2>&1 | tee build.log
+
+      - name: Collect .sis
+        if: always()
+        run: |
+          find work out -iname '*.sis' -o -iname '*.sisx' | while read -r f; do cp "$f" out/ 2>/dev/null || true; done
+          ls -la out
+          ls out/*.sis* >/dev/null 2>&1 || { echo "::error::No .sis produced, see build.log"; exit 1; }
+
+      - name: Upload .sis
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Symbiscord-sis
+          path: |
+            out/*.sis
+            out/*.sisx
+            build.log
+          if-no-files-found: warn
