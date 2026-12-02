@@ -1,0 +1,77 @@
+# Phone ⇄ relay protocol (v1)
+
+Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and PyS60 `httplib`.
+
+## Conventions
+
+- **Auth:** `X-Relay-Key: <RELAY_KEY>` header, or `?key=` in the query (QML `Image` cannot set headers). `/health` is open but only reveals details when authed. Wrong or missing key → `401 {"error":"bad_key"}`.
+- **IDs are strings.** Discord snowflakes are 64-bit; JS numbers lose precision past 2^53.
+- **JSON is ASCII-only** (`\uXXXX` escapes). Unicode emoji are converted to `:shortcodes:` on the relay (Symbian fonts have no emoji).
+- **Errors:** `{"error": "<code>", "detail": "..."}` with a matching status.
+- **Bodies:** JSON (`Content-Type: application/json`) or form-encoded (`application/x-www-form-urlencoded`, handy for PyS60).
+- Large responses are gzip-compressed when the client sends `Accept-Encoding: gzip` (Qt's network stack does this automatically).
+
+## Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | `{ok, app:"symrelay", version, auth_required, authed, [ready, me, epoch, seq]}` |
+| GET | `/bootstrap` | Everything for launch in one round trip: `{epoch, seq, ready, me, guilds:[{id,name,icon,unread,mentions,has_unread, channels:[{id,name,category,position,topic,guild,unread,mentions,has_unread}]}]}` |
+| GET | `/guilds` | `{guilds:[...]}` (same objects as above, without channels) |
+| GET | `/channels?guild=ID` | `{guild, channels:[...]}` |
+| GET | `/messages?channel=ID[&before=ID│&after=ID][&limit=1..100]` | `{channel, messages:[...oldest first], more_before?, gap?}`. With `after`, `gap:true` means the phone fell too far behind: replace the list with the returned latest page. |
+| POST | `/messages` | `{channel, content, nonce?, reply_to?}` → `{message}`. See *Sending*. |
+| POST | `/typing` | `{channel}`: shows "bot is typing" on Discord for ~10 s |
+| POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
+| GET | `/events?since=SEQ&epoch=E[&channel=ID][&timeout=0..30]` | Long-poll, see below |
+| GET | `/media?u=<discord cdn url>&s=16..360[&shape=circle]` | Downscaled JPEG (q60 ≤160 px, q70 above). Only Discord CDN hosts are proxied. |
+| GET | `/avatar?name=X&s=N` | Generated round letter avatar (JPEG) |
+
+### Message object
+
+```json
+{
+  "id": "1577773807162911264", "channel": "…", "guild": "…",
+  "author": {"id": "…", "name": "Aino", "avatar": "/media?s=40&u=…&shape=circle", "color": "#f47fff", "bot": false},
+  "text": "plain text, mentions resolved (@Aino, #general, :emoji:)",
+  "html": "StyledText subset: <b> <i> <u> <font color> <br>, already escaped",
+  "ts": 1796240989, "edited": false, "mine": false, "highlight": false, "system": false,
+  "nonce": null,
+  "reply": {"id": "…", "author": "Ville", "text": "snippet"} | null,
+  "attachments": [{"name": "img.jpg", "size": 12345, "image": true, "w": 800, "h": 600, "thumb": "/media?s=240&u=…"}],
+  "embeds": [{"title": "…", "text": "…", "color": "#5865f2"}]
+}
+```
+
+`author.avatar`, `thumb` and guild `icon` are **relay-relative**: the phone prepends the relay base URL and appends `&key=…`.
+
+## Events (long-poll)
+
+The relay keeps a numbered log (last 2000 events). The phone holds one `/events` request open at a time:
+
+1. Start with `epoch` + `seq` from `/bootstrap`.
+2. `GET /events?since=<seq>&epoch=<epoch>&channel=<open channel>&timeout=25`
+3. The response arrives as soon as there's something relevant, or after the timeout with `events: []`. Store the returned `seq`, handle events, repeat.
+4. `reset: true` means the relay restarted (new epoch) or you fell out of the buffer: call `/bootstrap` again and reload the open channel.
+
+`channel` filters: `msg`, `edit`, `del` and `typing` only arrive for the open channel; `unread`, `status` and `tree` always arrive.
+
+| type | fields |
+|---|---|
+| `msg` | `channel, message` |
+| `edit` | `channel, message` |
+| `del` | `channel, id` |
+| `typing` | `channel, user, user_id` (show for ~9 s) |
+| `unread` | `channel, guild, unread, mentions, has_unread, ping?{author, text, channel_name, id}`. `ping` = play the mention tone |
+| `status` | `ready`: is the relay's Discord gateway connected? |
+| `tree` | guilds/channels changed: re-bootstrap |
+
+## Sending
+
+- Content 1–2000 chars. `@Name` for someone who recently spoke in the channel becomes a real ping (`<@id>`). `@everyone`/`@here`/role pings are **never** sent from the phone (`allowed_mentions`).
+- **Rate limit:** token bucket (default burst 4, then 1 per 1.5 s). Over the limit → `429 {"error":"rate_limited","retry_after":1.23}` + `Retry-After` header. The phone shows an inline hint and retries itself.
+- **Idempotency:** send a client `nonce` (≤64 chars). Retrying a POST with the same nonce within 10 minutes returns the original message instead of posting twice. That makes "retry after a WLAN drop" safe. The nonce is also passed to Discord and echoed back on the gateway `msg` event, so the phone can swap its pending bubble for the real message.
+
+## Unread semantics
+
+Bots have no Discord read state, so the relay keeps its own per-channel read marker (SQLite). On first sight of a channel, existing history counts as read. `unread`/`mentions` count cached messages newer than the marker (excluding your own); `has_unread` also uses Discord's `last_message_id`, so the dot is right even for history the relay never cached.
