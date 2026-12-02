@@ -1,0 +1,157 @@
+"""Image proxy: fetch Discord CDN images, shrink them to phone size, cache on disk.
+
+Why JPEG with the background baked in: Qt 4 on Symbian decodes small baseline
+JPEGs fast and draws opaque images without alpha blending. A round avatar is
+therefore a square JPEG whose corners are already the chat background colour:
+the phone gets a circle for free instead of a costly clip/mask in QML 1.1.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import logging
+from pathlib import Path
+from urllib.parse import urlparse
+
+import aiohttp
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+log = logging.getLogger("symrelay.media")
+
+BG = (49, 51, 56)  # matches the QML theme's chat background (#313338)
+MAX_FETCH = 8 * 1024 * 1024
+MIN_SIZE, MAX_SIZE = 16, 360
+PALETTE = [(88, 101, 242), (59, 165, 92), (250, 166, 26), (237, 66, 69), (235, 69, 158), (69, 168, 237)]
+
+
+def allowed_url(url: str) -> bool:
+    """Only Discord's own CDNs. Anything else would make the relay an open proxy (SSRF)."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    return p.scheme == "https" and (
+        host == "cdn.discordapp.com" or host == "media.discordapp.net" or host.endswith(".discordapp.net")
+    )
+
+
+def clamp_size(raw: str | None, default: int = 120) -> int:
+    try:
+        return max(MIN_SIZE, min(MAX_SIZE, int(raw or default)))
+    except ValueError:
+        return default
+
+
+def _circle(img: Image.Image, size: int) -> Image.Image:
+    # Draw the mask at 4x and downsample: cheap anti-aliasing for the edge.
+    big = size * 4
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, big - 1, big - 1), fill=255)
+    mask = mask.resize((size, size), Image.LANCZOS)
+    out = Image.new("RGB", (size, size), BG)
+    out.paste(img, (0, 0), mask)
+    return out
+
+
+def shrink(data: bytes, size: int, circle: bool) -> bytes:
+    with Image.open(io.BytesIO(data)) as im:
+        im.seek(0)  # first frame of GIF/animated WebP
+        im = ImageOps.exif_transpose(im)
+        rgba = im.convert("RGBA")
+    flat = Image.new("RGB", rgba.size, BG)
+    flat.paste(rgba, (0, 0), rgba)
+    if circle:
+        flat = ImageOps.fit(flat, (size, size), Image.LANCZOS)
+        flat = _circle(flat, size)
+    else:
+        flat.thumbnail((size, size), Image.LANCZOS)
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=60 if size <= 160 else 70, optimize=True, progressive=False)
+    return buf.getvalue()
+
+
+def letter_avatar(name: str, size: int) -> bytes:
+    name = name.strip() or "?"
+    color = PALETTE[int(hashlib.md5(name.encode()).hexdigest(), 16) % len(PALETTE)]
+    big = size * 4
+    img = Image.new("RGB", (big, big), BG)
+    d = ImageDraw.Draw(img)
+    d.ellipse((0, 0, big - 1, big - 1), fill=color)
+    try:
+        font = ImageFont.load_default(size=int(big * 0.5))
+    except TypeError:  # very old Pillow
+        font = ImageFont.load_default()
+    d.text((big / 2, big / 2), name[0].upper(), fill=(255, 255, 255), font=font, anchor="mm")
+    img = img.resize((size, size), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=70)
+    return buf.getvalue()
+
+
+class MediaCache:
+    def __init__(self, root: Path):
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._session: aiohttp.ClientSession | None = None
+        self._inflight: dict[str, asyncio.Future] = {}
+
+    async def close(self) -> None:
+        if self._session:
+            await self._session.close()
+
+    def _path(self, key: str) -> Path:
+        h = hashlib.sha1(key.encode()).hexdigest()
+        return self.root / h[:2] / (h + ".jpg")
+
+    async def _cached(self, key: str, produce) -> bytes:
+        path = self._path(key)
+        if path.is_file():
+            return path.read_bytes()
+        if key in self._inflight:  # coalesce: ten avatars of the same user = one fetch
+            return await asyncio.shield(self._inflight[key])
+        fut = asyncio.get_running_loop().create_future()
+        self._inflight[key] = fut
+        try:
+            data = await produce()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            fut.set_result(data)
+            return data
+        except Exception as e:
+            fut.set_exception(e)
+            fut.exception()
+            raise
+        finally:
+            self._inflight.pop(key, None)
+
+    async def _fetch(self, url: str) -> bytes:
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=15),
+                headers={"User-Agent": "symrelay/1.0"},
+            )
+        async with self._session.get(url, allow_redirects=False) as r:
+            if r.status != 200:
+                raise ValueError("upstream status " + str(r.status))
+            if r.content_length and r.content_length > MAX_FETCH:
+                raise ValueError("too large")
+            data = await r.content.read(MAX_FETCH + 1)
+            if len(data) > MAX_FETCH:
+                raise ValueError("too large")
+            return data
+
+    async def image(self, url: str, size: int, circle: bool) -> bytes:
+        async def produce() -> bytes:
+            raw = await self._fetch(url)
+            return await asyncio.to_thread(shrink, raw, size, circle)
+
+        return await self._cached(url + "|" + str(size) + "|" + str(circle), produce)
+
+    async def avatar(self, name: str, size: int) -> bytes:
+        async def produce() -> bytes:
+            return await asyncio.to_thread(letter_avatar, name, size)
+
+        return await self._cached("letter|" + name + "|" + str(size), produce)

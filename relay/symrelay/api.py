@@ -1,0 +1,251 @@
+"""HTTP API for the phone. Plain HTTP/1.1 + JSON, designed for Qt 4.7/4.8 XHR and PyS60.
+
+Conventions:
+  * Snowflake IDs are always strings (JS numbers lose precision past 2^53).
+  * JSON is ASCII-only (\\uXXXX escapes) so no client ever trips over encodings.
+  * Auth: X-Relay-Key header, or ?key= (QML Image elements cannot set headers).
+  * Errors: {"error": "<code>", "detail": "..."} with a matching HTTP status.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+
+from aiohttp import web
+
+from . import __version__
+from .core import BackendError, RateLimited, Relay
+from .media import MediaCache, allowed_url, clamp_size
+
+log = logging.getLogger("symrelay.api")
+
+RELAY = web.AppKey("relay", Relay)
+MEDIA = web.AppKey("media", MediaCache)
+OPEN_PATHS = {"/health"}
+LONGPOLL_MAX = 30.0
+
+
+def jresp(data, status: int = 200, headers: dict | None = None) -> web.Response:
+    body = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+    return web.Response(
+        text=body,
+        status=status,
+        content_type="application/json",
+        headers={"Cache-Control": "no-store", **(headers or {})},
+    )
+
+
+def err(status: int, code: str, detail: str = "", **extra) -> web.Response:
+    payload = {"error": code, **extra}
+    if detail:
+        payload["detail"] = detail
+    return jresp(payload, status)
+
+
+def _int(request: web.Request, name: str, required: bool = False) -> int | None:
+    raw = request.query.get(name)
+    if raw in (None, ""):
+        if required:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "missing_param", "detail": name}), content_type="application/json"
+            )
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "bad_param", "detail": name}), content_type="application/json"
+        )
+
+
+async def _body(request: web.Request) -> dict:
+    """Accept JSON bodies, and form-encoded ones for very old HTTP stacks."""
+    if request.content_type == "application/x-www-form-urlencoded":
+        return dict(await request.post())
+    try:
+        data = await request.json(loads=json.loads)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise web.HTTPBadRequest(text='{"error":"bad_json"}', content_type="application/json")
+    if not isinstance(data, dict):
+        raise web.HTTPBadRequest(text='{"error":"bad_json"}', content_type="application/json")
+    return data
+
+
+def _body_int(data: dict, name: str, required: bool = False) -> int | None:
+    raw = data.get(name)
+    if raw in (None, ""):
+        if required:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "missing_param", "detail": name}), content_type="application/json"
+            )
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "bad_param", "detail": name}), content_type="application/json"
+        )
+
+
+@web.middleware
+async def middleware(request: web.Request, handler):
+    relay = request.app[RELAY]
+    key = relay.config.relay_key
+    if key and request.path not in OPEN_PATHS:
+        given = request.headers.get("X-Relay-Key") or request.query.get("key") or ""
+        if not hmac.compare_digest(given.encode(), key.encode()):
+            return err(401, "bad_key", "missing or wrong X-Relay-Key")
+    try:
+        return await handler(request)
+    except web.HTTPException:
+        raise
+    except RateLimited as e:
+        # Body carries the precise float; the header is whole seconds per RFC 9110.
+        return jresp(
+            {"error": "rate_limited", "retry_after": e.retry_after},
+            429,
+            {"Retry-After": str(max(1, int(e.retry_after + 0.999)))},
+        )
+    except BackendError as e:
+        return err(e.status, e.code, e.detail)
+    except Exception:
+        log.exception("unhandled error on %s", request.path)
+        return err(500, "internal")
+
+
+# ---------------------------------------------------------------------- handlers
+async def health(request: web.Request) -> web.Response:
+    relay = request.app[RELAY]
+    key = relay.config.relay_key
+    given = request.headers.get("X-Relay-Key") or request.query.get("key") or ""
+    authed = not key or hmac.compare_digest(given.encode(), key.encode())
+    data = {
+        "ok": True,
+        "app": "symrelay",
+        "version": __version__,
+        "auth_required": bool(key),
+        "authed": authed,
+    }
+    if authed:
+        data.update(ready=relay.backend.ready, me=relay.backend.me(), epoch=relay.hub.epoch, seq=relay.hub.seq)
+    return jresp(data)
+
+
+async def bootstrap(request: web.Request) -> web.Response:
+    resp = jresp(request.app[RELAY].bootstrap())
+    resp.enable_compression()
+    return resp
+
+
+async def guilds(request: web.Request) -> web.Response:
+    return jresp({"guilds": request.app[RELAY].guild_list()})
+
+
+async def channels(request: web.Request) -> web.Response:
+    gid = _int(request, "guild", required=True)
+    return jresp({"guild": str(gid), "channels": request.app[RELAY].channel_list(gid)})
+
+
+async def get_messages(request: web.Request) -> web.Response:
+    relay = request.app[RELAY]
+    ch = _int(request, "channel", required=True)
+    result = await relay.messages(
+        ch,
+        after=_int(request, "after"),
+        before=_int(request, "before"),
+        limit=_int(request, "limit") or 50,
+    )
+    resp = jresp({"channel": str(ch), **result})
+    resp.enable_compression()
+    return resp
+
+
+async def post_message(request: web.Request) -> web.Response:
+    data = await _body(request)
+    ch = _body_int(data, "channel", required=True)
+    msg = await request.app[RELAY].send(
+        ch,
+        str(data.get("content", "")),
+        str(data["nonce"])[:64] if data.get("nonce") else None,
+        _body_int(data, "reply_to"),
+    )
+    return jresp({"message": msg})
+
+
+async def post_typing(request: web.Request) -> web.Response:
+    data = await _body(request)
+    await request.app[RELAY].typing(_body_int(data, "channel", required=True))
+    return jresp({"ok": True})
+
+
+async def post_read(request: web.Request) -> web.Response:
+    data = await _body(request)
+    ch = _body_int(data, "channel", required=True)
+    state = request.app[RELAY].mark_read(ch, _body_int(data, "message_id"))
+    return jresp({"channel": str(ch), **state})
+
+
+async def events(request: web.Request) -> web.Response:
+    relay = request.app[RELAY]
+    timeout = request.query.get("timeout")
+    try:
+        t = max(0.0, min(LONGPOLL_MAX, float(timeout))) if timeout else 25.0
+    except ValueError:
+        t = 25.0
+    result = await relay.hub.wait(
+        since=_int(request, "since") or 0,
+        epoch=request.query.get("epoch"),
+        channel=request.query.get("channel") or None,
+        timeout=t,
+    )
+    return jresp(result)
+
+
+def _image(data: bytes) -> web.Response:
+    return web.Response(
+        body=data, content_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"}
+    )
+
+
+async def media(request: web.Request) -> web.Response:
+    url = request.query.get("u", "")
+    if not allowed_url(url):
+        return err(400, "bad_url", "only Discord CDN URLs are proxied")
+    size = clamp_size(request.query.get("s"))
+    try:
+        data = await request.app[MEDIA].image(url, size, request.query.get("shape") == "circle")
+    except Exception as e:
+        log.warning("media fetch failed for %s: %s", url, e)
+        return err(502, "media_failed")
+    return _image(data)
+
+
+async def avatar(request: web.Request) -> web.Response:
+    name = request.query.get("name", "?")[:32]
+    return _image(await request.app[MEDIA].avatar(name, clamp_size(request.query.get("s"), 40)))
+
+
+def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
+    app = web.Application(middlewares=[middleware], client_max_size=64 * 1024)
+    app[RELAY] = relay
+    app[MEDIA] = media_cache
+    r = app.router
+    r.add_get("/health", health)
+    r.add_get("/bootstrap", bootstrap)
+    r.add_get("/guilds", guilds)
+    r.add_get("/channels", channels)
+    r.add_get("/messages", get_messages)
+    r.add_post("/messages", post_message)
+    r.add_post("/typing", post_typing)
+    r.add_post("/read", post_read)
+    r.add_get("/events", events)
+    r.add_get("/media", media)
+    r.add_get("/avatar", avatar)
+
+    async def on_cleanup(app: web.Application) -> None:
+        await app[MEDIA].close()
+
+    app.on_cleanup.append(on_cleanup)
+    return app

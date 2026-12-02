@@ -1,0 +1,201 @@
+"""A fake Discord, so the phone UI can be built and tested with no bot token.
+
+`python -m symrelay --demo` serves two small servers where a few friendly
+fake users chat, type, @mention you and react to what you send.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import random
+import time
+
+from .core import BackendError, Relay
+from .highlight import HighlightInput
+from .render import Resolvers, avatar_path, to_html, to_text
+
+DISCORD_EPOCH_MS = 1420070400000
+ME_ID = 900000000000000001
+
+USERS = {
+    910000000000000001: ("Aino", "#f47fff"),
+    910000000000000002: ("Ville", "#57f287"),
+    910000000000000003: ("Kaisa", None),
+    910000000000000004: ("Petteri", "#fee75c"),
+}
+GUILDS = [
+    (920000000000000001, "Nokia Nostalgia", [
+        (930000000000000001, "general", "Text"),
+        (930000000000000002, "symbian-dev", "Text"),
+        (930000000000000003, "n8-photos", "Media"),
+    ]),
+    (920000000000000002, "Night Owls", [
+        (930000000000000011, "lounge", None),
+        (930000000000000012, "music", None),
+    ]),
+]
+LINES = [
+    "anyone still daily-driving an N8? :)",
+    "the **Belle** refresh honestly aged well",
+    "just flashed Delight again, `InstallServer` is a lifesaver",
+    "that AMOLED in a dark room though \U0001f60d",
+    "who wants to see my 12MP xenon shots",
+    "_carl zeiss_ supremacy",
+    "pushing a fix for the QML listview tonight",
+    "brb, charging",
+    "lol",
+    "check https://example.org/nokia-archive",
+    "> 2011 called\nand it wants its phone back. no wait, I want it back",
+    "ok but ||the E7 keyboard|| tho",
+]
+REPLIES = ["nice", "haha same", "agreed", "wait really?", "\U0001f44d", "on it", "sending from a Symbian phone?? legend"]
+
+
+def snowflake(ts: float | None = None) -> int:
+    ms = int((ts if ts is not None else time.time()) * 1000)
+    return ((ms - DISCORD_EPOCH_MS) << 22) | random.randint(0, (1 << 22) - 1)
+
+
+class DemoBackend:
+    def __init__(self, autoplay: bool = True, seed: int | None = None):
+        self.ready = False
+        self.autoplay = autoplay
+        self.rng = random.Random(seed)
+        self.relay: Relay | None = None
+        self._task: asyncio.Task | None = None
+        self._channels = {
+            cid: {"id": str(cid), "name": name, "category": cat, "position": i, "topic": "",
+                  "guild": str(gid), "last_message_id": None}
+            for gid, _, chans in GUILDS
+            for i, (cid, name, cat) in enumerate(chans)
+        }
+        self._history: dict[int, list[dict]] = {cid: [] for cid in self._channels}
+        self._seed_history()
+
+    # ---------------------------------------------------------------- rendering
+    def _resolvers(self) -> Resolvers:
+        return Resolvers(
+            user=lambda i: "you" if i == ME_ID else (USERS.get(i) or (None,))[0],
+            channel=lambda i: (self._channels.get(i) or {}).get("name"),
+        )
+
+    def _make(self, cid: int, author_id: int, raw: str, ts: float | None = None,
+              nonce: str | None = None, reply_to: int | None = None) -> dict:
+        r = self._resolvers()
+        mine = author_id == ME_ID
+        name, color = ("you", None) if mine else USERS[author_id]
+        mid = snowflake(ts)
+        text = to_text(raw, r)
+        reply = None
+        if reply_to:
+            ref = next((m for m in self._history[cid] if m["id"] == str(reply_to)), None)
+            if ref:
+                reply = {"id": ref["id"], "author": ref["author"]["name"], "text": ref["text"][:80]}
+        mentioned = {ME_ID} if "<@" + str(ME_ID) + ">" in raw else set()
+        guild_id = int(self._channels[cid]["guild"])
+        highlight = False
+        if self.relay is not None:
+            highlight = self.relay.is_highlight(HighlightInput(
+                text=text, author_id=author_id, mentioned_user_ids=mentioned, mentioned_role_ids=set(),
+                mentions_everyone="@everyone" in raw, reply_to_mine=self.relay.replies_to_mine(reply_to),
+                is_mine=mine), guild_id)
+        return {
+            "id": str(mid), "channel": str(cid), "guild": str(guild_id),
+            "author": {"id": str(author_id), "name": name, "avatar": avatar_path(name), "color": color, "bot": False},
+            "text": text, "html": to_html(raw, r), "ts": int((ts or time.time())), "edited": False,
+            "mine": mine, "highlight": highlight, "nonce": nonce, "reply": reply,
+            "attachments": [], "embeds": [],
+        }
+
+    def _seed_history(self) -> None:
+        now = time.time()
+        for cid in self._channels:
+            t = now - 3600 * 3
+            for i in range(self.rng.randint(25, 70)):
+                t += self.rng.randint(20, 240)
+                author = self.rng.choice(list(USERS))
+                msg = self._make(cid, author, self.rng.choice(LINES), ts=t)
+                self._history[cid].append(msg)
+            self._channels[cid]["last_message_id"] = int(self._history[cid][-1]["id"])
+        # Leave one channel empty to exercise the "say hi" state.
+        self._history[930000000000000012] = []
+        self._channels[930000000000000012]["last_message_id"] = None
+
+    # ---------------------------------------------------------------- Backend API
+    async def start(self, relay: Relay) -> None:
+        self.relay = relay
+        self.ready = True
+        relay.set_ready(True)
+        if self.autoplay:
+            self._task = asyncio.create_task(self._chatter())
+
+    async def stop(self) -> None:
+        if self._task:
+            self._task.cancel()
+
+    def me(self) -> dict:
+        return {"id": str(ME_ID), "name": "SymbiBot (demo)", "avatar": avatar_path("S")}
+
+    def guilds(self) -> list[dict]:
+        return [{"id": str(gid), "name": name, "icon": avatar_path(name, 48)} for gid, name, _ in GUILDS]
+
+    def channels(self, guild_id: int) -> list[dict]:
+        return [dict(c) for c in self._channels.values() if c["guild"] == str(guild_id)]
+
+    def channel_info(self, channel_id: int) -> dict | None:
+        c = self._channels.get(channel_id)
+        return dict(c) if c else None
+
+    def bot_role_ids(self, guild_id: int) -> set[int]:
+        return set()
+
+    async def history(self, channel_id: int, limit: int, before: int | None = None,
+                      after: int | None = None) -> list[dict]:
+        msgs = self._history.get(channel_id, [])
+        if before is not None:
+            msgs = [m for m in msgs if int(m["id"]) < before]
+            return msgs[-limit:]
+        if after is not None:
+            return [m for m in msgs if int(m["id"]) > after][:limit]
+        return msgs[-limit:]
+
+    def _post(self, cid: int, msg: dict) -> None:
+        self._history[cid].append(msg)
+        self._channels[cid]["last_message_id"] = int(msg["id"])
+        assert self.relay is not None
+        self.relay.ingest(msg)
+
+    async def send(self, channel_id: int, content: str, nonce: str | None, reply_to: int | None) -> dict:
+        if content.strip().lower() == "/fail":
+            raise BackendError(403, "forbidden", "demo: pretend Discord refused this")
+        await asyncio.sleep(0.15)  # a touch of realistic latency
+        msg = self._make(channel_id, ME_ID, content, nonce=nonce, reply_to=reply_to)
+        self._post(channel_id, msg)
+        if self.autoplay:
+            asyncio.create_task(self._respond(channel_id, int(msg["id"])))
+        return msg
+
+    async def typing(self, channel_id: int) -> None:
+        return None
+
+    # ---------------------------------------------------------------- fake activity
+    async def _respond(self, cid: int, reply_to: int) -> None:
+        uid = self.rng.choice(list(USERS))
+        await asyncio.sleep(1.5)
+        self.relay.ingest_typing(cid, uid, USERS[uid][0])
+        await asyncio.sleep(2.5)
+        self._post(cid, self._make(cid, uid, self.rng.choice(REPLIES), reply_to=reply_to))
+
+    async def _chatter(self) -> None:
+        texty = [c for c in self._channels if c != 930000000000000012]
+        for n in itertools.count():
+            await asyncio.sleep(self.rng.uniform(6, 14))
+            cid = self.rng.choice(texty)
+            uid = self.rng.choice(list(USERS))
+            self.relay.ingest_typing(cid, uid, USERS[uid][0])
+            await asyncio.sleep(self.rng.uniform(1.5, 3.5))
+            line = self.rng.choice(LINES)
+            if n % 5 == 4:
+                line = "hey <@" + str(ME_ID) + "> you around?"
+            self._post(cid, self._make(cid, uid, line))
