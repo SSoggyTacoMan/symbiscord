@@ -1,0 +1,10 @@
+relay/.venv/
+relay/.env
+relay/relay.db*
+relay/media-cache/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.remember/
+phone/build*/
+*.sis
