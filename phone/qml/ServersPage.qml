@@ -34,6 +34,7 @@ Page {
         color: T.bgChrome
         z: 2
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             anchors.left: parent.left; anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             text: "Servers"
@@ -80,6 +81,7 @@ Page {
                 color: T.textStrong
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 anchors.left: icon.right; anchors.leftMargin: 14
                 anchors.right: badge.left; anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -115,6 +117,7 @@ Page {
         width: parent.width - 48
         spacing: 16
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
@@ -124,6 +127,7 @@ Page {
             font.bold: true
         }
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
@@ -138,6 +142,7 @@ Page {
     }
 
     Text {
+        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
         visible: page.client && page.client.bootstrapped && page.client.guildModel.count === 0
         anchors.centerIn: parent
         width: parent.width - 48

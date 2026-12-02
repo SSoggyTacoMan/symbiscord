@@ -27,7 +27,7 @@ Item {
             anchors.centerIn: parent
             width: dayText.paintedWidth + 16; height: 22
             color: T.bgChat
-            Text { id: dayText; anchors.centerIn: parent; text: day; color: T.textDim; font.pixelSize: T.fontTiny; font.bold: true }
+            Text { textFormat: Text.PlainText; id: dayText; anchors.centerIn: parent; text: day; color: T.textDim; font.pixelSize: T.fontTiny; font.bold: true }
         }
     }
 
@@ -66,6 +66,7 @@ Item {
             width: parent.width
             height: nameText.height
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 id: nameText
                 width: Math.min(implicitWidth, parent.width - timeText.width - botTag.width - 16)
                 text: author
@@ -81,9 +82,10 @@ Item {
                 anchors.left: nameText.right; anchors.leftMargin: 6
                 anchors.verticalCenter: nameText.verticalCenter
                 color: T.accent
-                Text { anchors.centerIn: parent; text: "BOT"; color: "white"; font.pixelSize: 11; font.bold: true }
+                Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "BOT"; color: "white"; font.pixelSize: 11; font.bold: true }
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 id: timeText
                 anchors.left: botTag.right; anchors.leftMargin: 8
                 anchors.baseline: nameText.baseline
@@ -94,6 +96,7 @@ Item {
         }
 
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: replyAuthor !== ""
             width: parent.width
             text: "↳ " + replyAuthor + ": " + replyText
@@ -128,6 +131,7 @@ Item {
         }
 
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: attachLabel !== ""
             width: parent.width
             text: "[file] " + attachLabel
@@ -147,12 +151,13 @@ Item {
                 x: 12; y: 6
                 width: parent.width - 20
                 spacing: 2
-                Text { visible: embedTitle !== ""; width: parent.width; text: embedTitle; color: T.textStrong; font.bold: true; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
-                Text { visible: embedText !== ""; width: parent.width; text: embedText; color: T.text; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
+                Text { textFormat: Text.PlainText; visible: embedTitle !== ""; width: parent.width; text: embedTitle; color: T.textStrong; font.bold: true; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
+                Text { textFormat: Text.PlainText; visible: embedText !== ""; width: parent.width; text: embedText; color: T.text; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
             }
         }
 
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: sendState !== ""
             width: parent.width
             text: sendState === "sending" ? "Sending…" : sendNote

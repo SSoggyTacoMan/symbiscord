@@ -1,8 +1,9 @@
 // Symbiscord launcher: a thin native shell around the QML UI.
 //
-// Dev loop: if E:\Data\Symbiscord\qml\main.qml exists (copy the qml/ folder to the
-// memory card over USB), it is loaded instead of the QML compiled into the .sis.
-// So you build/install the .sis once and iterate on the UI by copying files.
+// Dev loop (dev builds only: qmake CONFIG+=dev): if E:\Data\Symbiscord\qml\main.qml
+// exists, it is loaded instead of the QML compiled into the .sis. Release builds never
+// do this: E:\Data is writable by every app, so loading code from it would let any
+// installed app run as Symbiscord, with its network access and saved relay key.
 
 #include <QtGui/QApplication>
 #include <QtCore/QDir>
@@ -20,6 +21,7 @@
 
 static QUrl pickSource()
 {
+#ifdef SYMBISCORD_DEV
     const char *overrides[] = {
         "E:/Data/Symbiscord/qml/main.qml",   // memory card ("Mass memory" on N8 is E:)
         "F:/Data/Symbiscord/qml/main.qml",   // microSD on N8
@@ -29,6 +31,7 @@ static QUrl pickSource()
         if (QFile::exists(QString::fromLatin1(overrides[i])))
             return QUrl::fromLocalFile(QString::fromLatin1(overrides[i]));
     }
+#endif
     return QUrl(QLatin1String("qrc:/qml/main.qml"));
 }
 

@@ -26,7 +26,8 @@ PageStackWindow {
 
     function tap() { if (haptics.status === Loader.Ready) haptics.item.tap(); }
     function buzz() { if (haptics.status === Loader.Ready) haptics.item.buzz(); }
-    function toast(t) { banner.text = t; banner.open(); }
+    // Remote text (names, message snippets) must never be parsed as markup.
+    function toast(t) { banner.text = String(t).replace(/</g, "\u2039"); banner.open(); }
     function copy(t) {
         clip.text = t;
         clip.selectAll();

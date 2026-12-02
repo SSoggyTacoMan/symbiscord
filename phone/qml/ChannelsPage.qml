@@ -32,6 +32,7 @@ Page {
         color: T.bgChrome
         z: 2
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             anchors.left: parent.left; anchors.leftMargin: 16
             anchors.right: pill.left; anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
@@ -63,6 +64,7 @@ Page {
             width: list.width
             height: section !== "" ? 40 : 8
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 visible: section !== ""
                 x: 16
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 6
@@ -84,6 +86,7 @@ Page {
                 color: T.textStrong
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 id: hash
                 x: 16
                 anchors.verticalCenter: parent.verticalCenter
@@ -92,6 +95,7 @@ Page {
                 font.pixelSize: T.fontLarge
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 anchors.left: hash.right; anchors.leftMargin: 8
                 anchors.right: badge.left; anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
@@ -115,6 +119,7 @@ Page {
     ScrollDecorator { flickableItem: list }
 
     Text {
+        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
         visible: page.client && page.client.bootstrapped && page.client.channelModel.count === 0
         anchors.centerIn: parent
         width: parent.width - 48

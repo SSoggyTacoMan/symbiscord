@@ -150,7 +150,7 @@ Page {
             id: prevArea
             width: 48; height: parent.height
             onClicked: page.hop(-1)
-            Text { anchors.centerIn: parent; text: "‹"; color: prevArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "‹"; color: prevArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
         }
         Column {
             anchors.left: prevArea.right
@@ -158,6 +158,7 @@ Page {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 1
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: "#" + (page.client ? page.client.currentChannelName : "")
@@ -167,6 +168,7 @@ Page {
                 font.bold: true
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 property bool typing: page.client && page.client.typingText !== ""
@@ -183,7 +185,7 @@ Page {
             anchors.right: parent.right
             width: 48; height: parent.height
             onClicked: page.hop(1)
-            Text { anchors.centerIn: parent; text: "›"; color: nextArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "›"; color: nextArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
         }
     }
 
@@ -237,6 +239,7 @@ Page {
                     visible: running
                 }
                 Text {
+                    textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                     visible: page.client && !page.client.moreBefore && page.client.messageModel.count > 0
                     anchors.centerIn: parent
                     text: "This is the start of #" + (page.client ? page.client.currentChannelName : "")
@@ -255,6 +258,7 @@ Page {
 
     // Swipe hints that fade in as you pull sideways.
     Text {
+        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
         anchors.verticalCenter: swiper.verticalCenter
         x: 12
         opacity: Math.min(1, -swiper.contentX / 80)
@@ -263,6 +267,7 @@ Page {
         color: T.textStrong; font.pixelSize: T.fontSmall; font.bold: true
     }
     Text {
+        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
         anchors.verticalCenter: swiper.verticalCenter
         anchors.right: parent.right; anchors.rightMargin: 12
         opacity: Math.min(1, swiper.contentX / 80)
@@ -281,9 +286,9 @@ Page {
         visible: page.client && !page.client.loadingMessages && page.client.messageModel.count === 0
         anchors.centerIn: swiper
         spacing: 8
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "#"; color: T.textFaint; font.pixelSize: 64; font.bold: true }
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "No messages yet"; color: T.textStrong; font.pixelSize: T.fontLarge; font.bold: true }
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Say hi!"; color: T.textDim; font.pixelSize: T.fontNormal }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "#"; color: T.textFaint; font.pixelSize: 64; font.bold: true }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "No messages yet"; color: T.textStrong; font.pixelSize: T.fontLarge; font.bold: true }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "Say hi!"; color: T.textDim; font.pixelSize: T.fontNormal }
     }
 
     // "N new messages" jump pill when scrolled up and history advances.
@@ -295,6 +300,7 @@ Page {
         color: T.accent
         smooth: true
         Text {
+            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             id: jumpText
             anchors.centerIn: parent
             text: page.newBelow + (page.newBelow === 1 ? " new message ↓" : " new messages ↓")
@@ -323,6 +329,7 @@ Page {
                 width: parent.width
                 height: visible ? 30 : 0
                 Text {
+                    textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left; anchors.right: cancelReply.left
                     text: "Replying to " + page.replyAuthor
@@ -334,11 +341,12 @@ Page {
                     anchors.right: parent.right
                     width: 48; height: parent.height
                     onClicked: page.replyTo = ""
-                    Text { anchors.centerIn: parent; text: "×"; color: T.textDim; font.pixelSize: 26 }
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: T.textDim; font.pixelSize: 26 }
                 }
             }
 
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 visible: page.client && page.client.rateNote !== ""
                 width: parent.width
                 text: page.client ? page.client.rateNote : ""

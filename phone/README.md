@@ -30,7 +30,8 @@ Symbian dev forums are the place to find the installer today.)
 
 ## The fast dev loop (no rebuilds)
 
-The launcher checks these paths in order and loads the first `main.qml` it finds:
+Build once with `qmake CONFIG+=dev` (release builds ignore the memory card, since
+`E:\Data` is writable by every app). A dev build checks these paths in order and loads the first `main.qml` it finds:
 
 ```
 E:\Data\Symbiscord\qml\main.qml     (N8 mass memory)

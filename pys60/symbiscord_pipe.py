@@ -134,17 +134,18 @@ class Relay(object):
 def load_settings():
     try:
         f = open(SETTINGS)
-        host, port, key = f.read().split("\n")[:3]
+        host, port = f.read().split("\n")[:2]
         f.close()
-        return host, int(port), key
+        return host, int(port)
     except Exception:
-        return "192.168.1.", 8080, ""
+        return "192.168.1.", 8080
 
 
-def save_settings(host, port, key):
+def save_settings(host, port):
+    # Host and port only: E:\ is readable by every app, so the relay key is never saved.
     try:
         f = open(SETTINGS, "w")
-        f.write("%s\n%d\n%s\n" % (host, port, key))
+        f.write("%s\n%d\n" % (host, port))
         f.close()
     except Exception:
         pass
@@ -180,14 +181,14 @@ class App(object):
         appuifw.app.exit_key_handler = self.lock.signal
         if not choose_access_point():
             return
-        host, port, key = load_settings()
+        host, port = load_settings()
         host = appuifw.query(u"Relay IP or host", "text", unicode(host))
         if not host:
             return
         port = appuifw.query(u"Relay port", "number", port) or 8080
-        key = appuifw.query(u"Relay key (blank if none)", "text", unicode(key)) or u""
+        key = appuifw.query(u"Relay key (blank if none)", "text") or u""
         host, key = str(host), str(key)
-        save_settings(host, port, key)
+        save_settings(host, port)
         self.relay = Relay(host, port, key)
 
         try:

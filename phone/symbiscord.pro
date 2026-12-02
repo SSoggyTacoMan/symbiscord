@@ -11,6 +11,9 @@ SOURCES += main.cpp
 RESOURCES += symbiscord.qrc
 OTHER_FILES += qml/*.qml qml/js/*.js
 
+# `qmake CONFIG+=dev`: load QML from E:/F:/C:\Data\Symbiscord\qml if present (UI iteration).
+dev: DEFINES += SYMBISCORD_DEV
+
 symbian {
     # 0xE... = test/development UID range. Delight's InstallServer accepts unsigned .sis.
     TARGET.UID3 = 0xE0D15C0D

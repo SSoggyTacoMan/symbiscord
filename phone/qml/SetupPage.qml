@@ -35,12 +35,14 @@ Page {
             spacing: 14
 
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 text: "Symbiscord"
                 color: T.textStrong
                 font.pixelSize: 30
                 font.bold: true
             }
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 wrapMode: Text.Wrap
                 color: T.textDim
@@ -48,7 +50,7 @@ Page {
                 text: "Run the relay on a computer on the same WLAN. It prints the address to use when it starts, for example http://192.168.1.20:8080"
             }
 
-            Text { text: "Relay address"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: "Relay address"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: urlField
                 width: parent.width
@@ -57,7 +59,7 @@ Page {
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             }
 
-            Text { text: "Relay key"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: "Relay key"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: keyField
                 width: parent.width
@@ -88,6 +90,7 @@ Page {
             }
 
             Text {
+                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 visible: page.result !== ""
                 wrapMode: Text.Wrap
