@@ -1,0 +1,113 @@
+// Onboarding: relay address + key, tested live before saving. Shown once.
+import QtQuick 1.1
+import com.nokia.symbian 1.1
+import "js/theme.js" as T
+
+Page {
+    id: page
+    property variant client
+    property variant app
+    property bool firstRun: true
+    property bool busy: false
+    property bool okResult: false
+    property string result: ""
+
+    orientationLock: PageOrientation.LockPortrait
+
+    tools: ToolBarLayout {
+        ToolButton {
+            iconSource: "toolbar-back"
+            onClicked: page.firstRun ? Qt.quit() : pageStack.pop()
+        }
+    }
+
+    Rectangle { anchors.fill: parent; color: T.bgList }
+
+    Flickable {
+        anchors.fill: parent
+        contentHeight: form.height + 40
+        flickableDirection: Flickable.VerticalFlick
+
+        Column {
+            id: form
+            x: 20; y: 24
+            width: parent.width - 40
+            spacing: 14
+
+            Text {
+                text: "Symbiscord"
+                color: T.textStrong
+                font.pixelSize: 30
+                font.bold: true
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: T.textDim
+                font.pixelSize: T.fontSmall
+                text: "Run the relay on a computer on the same WLAN. It prints the address to use when it starts, for example http://192.168.1.20:8080"
+            }
+
+            Text { text: "Relay address"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            TextField {
+                id: urlField
+                width: parent.width
+                text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl : "http://192.168.1."
+                placeholderText: "http://192.168.1.20:8080"
+                inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+            }
+
+            Text { text: "Relay key"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            TextField {
+                id: keyField
+                width: parent.width
+                text: page.client ? page.client.relayKey : ""
+                placeholderText: "RELAY_KEY from the relay's .env"
+                echoMode: TextInput.PasswordEchoOnEdit
+                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+            }
+
+            Button {
+                width: parent.width
+                height: T.touch
+                text: page.busy ? "Checking…" : "Connect"
+                enabled: !page.busy
+                onClicked: {
+                    page.busy = true;
+                    page.result = "";
+                    page.client.testRelay(urlField.text, keyField.text, function (ok, msg) {
+                        page.busy = false;
+                        page.okResult = ok;
+                        page.result = msg;
+                        if (ok) {
+                            page.client.saveRelay(urlField.text, keyField.text);
+                            saveTimer.start();
+                        }
+                    });
+                }
+            }
+
+            Text {
+                width: parent.width
+                visible: page.result !== ""
+                wrapMode: Text.Wrap
+                text: page.result
+                color: page.okResult ? T.green : T.red
+                font.pixelSize: T.fontSmall
+            }
+        }
+    }
+
+    // Let the user read "Connected as ..." for a moment before moving on.
+    Timer {
+        id: saveTimer
+        interval: 700
+        onTriggered: {
+            if (page.firstRun) page.app.goHome();
+            else pageStack.pop();
+            page.client.bootstrapped = false;
+            page.client.everOnline = false;
+            page.client.start();
+        }
+    }
+}
