@@ -1,0 +1,724 @@
+// Client: all networking, state and models. Pages bind to its properties and
+// call its functions; nothing in here ever blocks the UI thread (XHR is async).
+import QtQuick 1.1
+import "js/util.js" as U
+import "js/state.js" as S
+
+Item {
+    id: client
+    visible: false
+
+    // ---- configuration (persisted) ------------------------------------------
+    property string relayUrl: ""
+    property string relayKey: ""
+    property bool configured: relayUrl !== ""
+
+    // ---- connection --------------------------------------------------------
+    property string connState: "idle"     // idle | connecting | online | offline | auth
+    property string connDetail: ""
+    property bool everOnline: false
+    property bool ready: true             // relay <-> Discord gateway up
+    property string epoch: ""
+    property int seq: 0
+    property bool bootstrapped: false
+
+    // ---- navigation ----------------------------------------------------------
+    property string meName: ""
+    property string currentGuild: ""
+    property string currentGuildName: ""
+    property string currentChannel: ""
+    property string currentChannelName: ""
+    property string currentTopic: ""
+
+    // ---- conversation ------------------------------------------------------
+    property bool loadingMessages: false
+    property bool loadingOlder: false
+    property bool moreBefore: false
+    property string typingText: ""
+    property string rateNote: ""
+    property bool viewerAtBottom: true    // set by ChatPage
+    property bool chatVisible: false      // ChatPage is the active page
+    property bool appActive: Qt.application.active
+
+    property alias guildModel: guildModel
+    property alias channelModel: channelModel
+    property alias messageModel: messageModel
+
+    signal appended(int count, bool mine)
+    signal prepended(int count)
+    signal reloaded()
+    signal ping(string author, string text, string channelName, string channelId)
+    signal notice(string text)
+
+    ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread
+    ListModel { id: channelModel }    // cid, name, category, topic, unread, mentions, hasUnread
+    ListModel { id: messageModel }    // see U.toItem()
+
+    // ======================================================================
+    // Settings (QML offline storage = SQLite on the phone)
+    // ======================================================================
+    function db() {
+        return openDatabaseSync("Symbiscord", "1.0", "Symbiscord settings", 100000);
+    }
+    function setting(k, dflt) {
+        var v = dflt;
+        db().transaction(function (tx) {
+            tx.executeSql("CREATE TABLE IF NOT EXISTS kv(k TEXT UNIQUE, v TEXT)");
+            var r = tx.executeSql("SELECT v FROM kv WHERE k=?", [k]);
+            if (r.rows.length > 0) v = r.rows.item(0).v;
+        });
+        return v;
+    }
+    function setSetting(k, v) {
+        db().transaction(function (tx) {
+            tx.executeSql("CREATE TABLE IF NOT EXISTS kv(k TEXT UNIQUE, v TEXT)");
+            tx.executeSql("INSERT OR REPLACE INTO kv VALUES(?, ?)", [k, String(v)]);
+        });
+    }
+    function loadSettings() {
+        relayUrl = setting("relayUrl", "");
+        relayKey = setting("relayKey", "");
+    }
+    function saveRelay(url, key) {
+        url = U.trim(url);
+        if (url.indexOf("://") < 0) url = "http://" + url;
+        url = url.replace(/\/+$/, "");
+        relayUrl = url;
+        relayKey = U.trim(key);
+        setSetting("relayUrl", relayUrl);
+        setSetting("relayKey", relayKey);
+    }
+    function lastChannel() {
+        return { guild: setting("lastGuild", ""), channel: setting("lastChannel", ""),
+                 guildName: setting("lastGuildName", ""), channelName: setting("lastChannelName", "") };
+    }
+
+    // Show the last channel immediately (names from settings, skeleton rows) and
+    // load it for real as soon as /bootstrap lands.
+    property string pendingChannel: ""
+    function resume(last) {
+        currentGuild = last.guild;
+        currentGuildName = last.guildName;
+        currentChannelName = last.channelName;
+        loadingMessages = true;
+        pendingChannel = last.channel;
+    }
+
+    // ======================================================================
+    // HTTP
+    // ======================================================================
+    Component { id: timerComponent; Timer { repeat: false } }
+
+    // cb(status, json). status 0 = network error / timeout. Returns the xhr.
+    function request(method, path, body, cb, timeoutMs, baseOverride, keyOverride) {
+        var xhr = new XMLHttpRequest();
+        var finished = false;
+        var timer = timerComponent.createObject(client, { interval: timeoutMs || 15000 });
+        timer.triggered.connect(function () {
+            if (!finished) {
+                finished = true;
+                xhr.abort();
+                cb(0, null);
+            }
+            timer.destroy();
+        });
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4 || finished) return;
+            finished = true;
+            timer.stop();
+            timer.destroy();
+            var data = null;
+            try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+            cb(xhr.status, data);
+        };
+        xhr.open(method, (baseOverride || relayUrl) + path);
+        xhr.setRequestHeader("X-Relay-Key", keyOverride !== undefined ? keyOverride : relayKey);
+        timer.start();
+        if (body) {
+            xhr.setRequestHeader("Content-Type", "application/json");
+            xhr.send(JSON.stringify(body));
+        } else {
+            xhr.send();
+        }
+        return xhr;
+    }
+
+    // Absolute URL for a relay-relative media path (Image can't send headers: key goes in the query).
+    function mediaUrl(path) {
+        if (!path) return "";
+        return relayUrl + path + "&key=" + encodeURIComponent(relayKey);
+    }
+
+    // Onboarding check. cb(ok, message)
+    function testRelay(url, key, cb) {
+        url = U.trim(url);
+        if (url.indexOf("://") < 0) url = "http://" + url;
+        url = url.replace(/\/+$/, "");
+        request("GET", "/health", null, function (status, d) {
+            if (status === 0) cb(false, "Can't reach " + url + ". Same WLAN? Is the relay running?");
+            else if (!d || d.app !== "symrelay") cb(false, "Something answered, but it isn't the relay.");
+            else if (!d.authed) cb(false, "Wrong relay key.");
+            else if (!d.ready) cb(true, "Connected. The relay is still logging in to Discord.");
+            else cb(true, "Connected as " + d.me.name + ".");
+        }, 8000, url, key);
+    }
+
+    // ======================================================================
+    // Startup / bootstrap
+    // ======================================================================
+    function start() {
+        connState = "connecting";
+        bootstrap(function (ok) {
+            if (ok) restartPoll();
+        });
+    }
+
+    function bootstrap(done) {
+        request("GET", "/bootstrap", null, function (status, d) {
+            if (status === 200 && d) {
+                applyBootstrap(d);
+                setOnline();
+                if (done) done(true);
+            } else {
+                failConnection(status);
+                if (done) done(false);
+            }
+        }, 20000);
+    }
+
+    function applyBootstrap(d) {
+        epoch = d.epoch;
+        seq = d.seq;
+        ready = d.ready;
+        meName = d.me ? d.me.name : "";
+        S.guilds = d.guilds;
+        S.channels = {};
+        S.order = {};
+        for (var i = 0; i < d.guilds.length; i++) {
+            var g = d.guilds[i];
+            S.order[g.id] = [];
+            for (var j = 0; j < g.channels.length; j++) {
+                var c = g.channels[j];
+                S.channels[c.id] = { id: c.id, name: c.name, guild: g.id, category: c.category || "", topic: c.topic || "" };
+                S.unread[c.id] = { unread: c.unread, mentions: c.mentions, has_unread: c.has_unread };
+                S.order[g.id].push(c.id);
+            }
+        }
+        rebuildGuildModel();
+        if (currentGuild !== "") openGuild(currentGuild);
+        bootstrapped = true;
+        if (pendingChannel !== "") {           // app launch: resume the last channel
+            var p = pendingChannel;
+            pendingChannel = "";
+            if (S.channels[p]) openChannel(p);
+            else loadingMessages = false;
+        }
+    }
+
+    function guildTotals(gid) {
+        var t = { unread: 0, mentions: 0, has: false };
+        var ids = S.order[gid] || [];
+        for (var i = 0; i < ids.length; i++) {
+            var u = S.unread[ids[i]];
+            if (!u) continue;
+            t.unread += u.unread;
+            t.mentions += u.mentions;
+            t.has = t.has || u.has_unread;
+        }
+        return t;
+    }
+
+    function rebuildGuildModel() {
+        guildModel.clear();
+        for (var i = 0; i < S.guilds.length; i++) {
+            var g = S.guilds[i];
+            var t = guildTotals(g.id);
+            guildModel.append({ gid: g.id, name: g.name, icon: g.icon || "",
+                                unread: t.unread, mentions: t.mentions, hasUnread: t.has });
+        }
+    }
+
+    function rebuildChannelModel(gid) {
+        channelModel.clear();
+        var ids = S.order[gid] || [];
+        for (var i = 0; i < ids.length; i++) {
+            var c = S.channels[ids[i]];
+            var u = S.unread[c.id] || { unread: 0, mentions: 0, has_unread: false };
+            channelModel.append({ cid: c.id, name: c.name, category: c.category, topic: c.topic,
+                                  unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread });
+        }
+    }
+
+    function openGuild(gid) {
+        currentGuild = gid;
+        for (var i = 0; i < S.guilds.length; i++)
+            if (S.guilds[i].id === gid) currentGuildName = S.guilds[i].name;
+        rebuildChannelModel(gid);
+    }
+
+    // ======================================================================
+    // Connection state + long-poll
+    // ======================================================================
+    property int pollGen: 0
+    property int backoffStep: 0
+
+    function setOnline() {
+        var wasDown = connState !== "online";
+        connState = "online";
+        connDetail = "";
+        everOnline = true;
+        backoffStep = 0;
+        if (wasDown) flushOutbox();
+    }
+
+    function failConnection(status) {
+        if (status === 401) {
+            connState = "auth";
+            connDetail = "The relay rejected the key.";
+            return;
+        }
+        connState = everOnline ? "connecting" : "offline";
+        connDetail = status === 0 ? "Relay unreachable" : "Relay error " + status;
+        var delays = [1000, 2000, 4000, 8000, 15000];
+        reconnectTimer.interval = delays[Math.min(backoffStep, delays.length - 1)];
+        backoffStep++;
+        reconnectTimer.restart();
+    }
+
+    Timer {
+        id: reconnectTimer
+        onTriggered: {
+            if (!client.bootstrapped || client.epoch === "") client.start();
+            else client.restartPoll();
+        }
+    }
+
+    function restartPoll() {
+        pollGen++;
+        if (S.pollXhr) {
+            try { S.pollXhr.abort(); } catch (e) {}
+        }
+        poll(pollGen);
+    }
+
+    function poll(gen) {
+        var path = "/events?since=" + seq + "&epoch=" + epoch + "&timeout=25" +
+                   (currentChannel !== "" ? "&channel=" + currentChannel : "");
+        S.pollXhr = request("GET", path, null, function (status, d) {
+            if (gen !== client.pollGen) return;           // superseded (channel switch)
+            if (status === 200 && d) {
+                var catchUp = client.connState !== "online" && client.everOnline;
+                client.setOnline();
+                if (d.reset) {                             // relay restarted or we fell too far behind
+                    client.resync();
+                    return;
+                }
+                client.seq = d.seq;
+                client.handleEvents(d.events);
+                if (catchUp && client.currentChannel !== "") client.fetchNewer();
+                client.poll(gen);
+            } else {
+                client.failConnection(status);
+            }
+        }, 32000);
+    }
+
+    function resync() {
+        bootstrap(function (ok) {
+            if (!ok) return;
+            if (currentChannel !== "") openChannel(currentChannel, true);
+            restartPoll();
+        });
+    }
+
+    // ======================================================================
+    // Events
+    // ======================================================================
+    function handleEvents(events) {
+        for (var i = 0; i < events.length; i++) {
+            var e = events[i];
+            if (e.type === "msg") {
+                if (e.channel === currentChannel) {
+                    delete S.typing[e.message.author.name];
+                    addToCache(e.channel, [e.message]);
+                    appendMessages([e.message]);
+                }
+            } else if (e.type === "edit") {
+                if (e.channel === currentChannel) applyEdit(e.message);
+            } else if (e.type === "del") {
+                if (e.channel === currentChannel) removeMessage(e.id);
+            } else if (e.type === "typing") {
+                if (e.channel === currentChannel) {
+                    S.typing[e.user] = new Date().getTime();
+                    updateTyping();
+                }
+            } else if (e.type === "unread") {
+                applyUnread(e);
+            } else if (e.type === "status") {
+                ready = e.ready;
+            } else if (e.type === "tree") {
+                bootstrap(null);
+            }
+        }
+    }
+
+    function applyUnread(e) {
+        S.unread[e.channel] = { unread: e.unread, mentions: e.mentions, has_unread: e.has_unread };
+        var i;
+        for (i = 0; i < channelModel.count; i++) {
+            if (channelModel.get(i).cid === e.channel) {
+                channelModel.setProperty(i, "unread", e.unread);
+                channelModel.setProperty(i, "mentions", e.mentions);
+                channelModel.setProperty(i, "hasUnread", e.has_unread);
+                break;
+            }
+        }
+        var ch = S.channels[e.channel];
+        if (ch) {
+            var t = guildTotals(ch.guild);
+            for (i = 0; i < guildModel.count; i++) {
+                if (guildModel.get(i).gid === ch.guild) {
+                    guildModel.setProperty(i, "unread", t.unread);
+                    guildModel.setProperty(i, "mentions", t.mentions);
+                    guildModel.setProperty(i, "hasUnread", t.has);
+                    break;
+                }
+            }
+        }
+        if (e.ping) ping(e.ping.author, e.ping.text, e.ping.channel_name, e.channel);
+    }
+
+    function updateTyping() {
+        var now = new Date().getTime();
+        var names = [];
+        for (var n in S.typing) {
+            if (now - S.typing[n] < 9000) names.push(n);
+            else delete S.typing[n];
+        }
+        if (names.length === 0) typingText = "";
+        else if (names.length === 1) typingText = names[0] + " is typing…";
+        else if (names.length === 2) typingText = names[0] + " and " + names[1] + " are typing…";
+        else typingText = "Several people are typing…";
+    }
+    Timer { interval: 1000; repeat: true; running: client.typingText !== ""; onTriggered: client.updateTyping() }
+
+    // ======================================================================
+    // Messages
+    // ======================================================================
+    function addToCache(cid, msgs) {
+        var arr = S.cache[cid] || [];
+        for (var i = 0; i < msgs.length; i++) arr.push(msgs[i]);
+        if (arr.length > 60) arr = arr.slice(arr.length - 60);
+        S.cache[cid] = arr;
+        var idx = S.cacheOrder.indexOf(cid);
+        if (idx >= 0) S.cacheOrder.splice(idx, 1);
+        S.cacheOrder.push(cid);
+        while (S.cacheOrder.length > 6) delete S.cache[S.cacheOrder.shift()];
+    }
+
+    function decorate(item, prev) {
+        item.grouped = U.grouped(prev, item);
+        item.day = U.dayBreak(prev, item);
+        return item;
+    }
+
+    function lastItem() {
+        return messageModel.count > 0 ? messageModel.get(messageModel.count - 1) : null;
+    }
+
+    function indexOfMid(mid) {
+        for (var i = messageModel.count - 1; i >= 0; i--)
+            if (messageModel.get(i).mid === mid) return i;
+        return -1;
+    }
+
+    function indexOfNonce(nonce) {
+        if (!nonce) return -1;
+        for (var i = messageModel.count - 1; i >= 0; i--)
+            if (messageModel.get(i).nonce === nonce && messageModel.get(i).sendState !== "") return i;
+        return -1;
+    }
+
+    // Append server messages (oldest first), de-duplicating and resolving pending sends.
+    function appendMessages(msgs) {
+        var added = 0, mine = false;
+        for (var i = 0; i < msgs.length; i++) {
+            var m = msgs[i];
+            if (indexOfMid(String(m.id)) >= 0) continue;
+            var item = U.toItem(m);
+            var p = indexOfNonce(item.nonce);
+            if (p >= 0) {
+                // Our optimistic bubble came back from Discord: swap in the real thing in place.
+                decorate(item, p > 0 ? messageModel.get(p - 1) : null);
+                messageModel.set(p, item);
+                dropFromOutbox(item.nonce);
+                continue;
+            }
+            messageModel.append(decorate(item, lastItem()));
+            added++;
+            mine = mine || item.mine;
+        }
+        if (added > 0) {
+            trimModel();
+            appended(added, mine);
+            scheduleRead();
+        }
+    }
+
+    // Keep ~100 messages in memory while the user sits at the bottom.
+    function trimModel() {
+        if (!viewerAtBottom || messageModel.count <= 150) return;
+        while (messageModel.count > 100) messageModel.remove(0);
+        if (messageModel.count > 0) {
+            messageModel.setProperty(0, "grouped", false);
+            messageModel.setProperty(0, "day", U.dayLabel(messageModel.get(0).ts));
+        }
+        moreBefore = true;
+    }
+
+    function applyEdit(m) {
+        var i = indexOfMid(String(m.id));
+        if (i < 0) return;
+        messageModel.setProperty(i, "body", m.text || "");
+        messageModel.setProperty(i, "bodyHtml", m.html || "");
+        messageModel.setProperty(i, "edited", true);
+    }
+
+    function removeMessage(mid) {
+        var i = indexOfMid(String(mid));
+        if (i < 0) return;
+        messageModel.remove(i);
+        if (i < messageModel.count) {
+            var prev = i > 0 ? messageModel.get(i - 1) : null;
+            var cur = messageModel.get(i);
+            messageModel.setProperty(i, "grouped", U.grouped(prev, cur));
+            messageModel.setProperty(i, "day", U.dayBreak(prev, cur));
+        }
+    }
+
+    function fillModel(msgs) {
+        messageModel.clear();
+        var prev = null;
+        for (var i = 0; i < msgs.length; i++) {
+            var item = decorate(U.toItem(msgs[i]), prev);
+            messageModel.append(item);
+            prev = item;
+        }
+        // Re-attach pending sends for this channel so nothing typed is ever lost.
+        for (var j = 0; j < S.outbox.length; j++)
+            if (S.outbox[j].channel === currentChannel) appendPending(S.outbox[j], S.outbox[j].state || "queued", "");
+        reloaded();
+    }
+
+    function openChannel(cid, force) {
+        if (cid === currentChannel && !force) return;
+        var c = S.channels[cid];
+        if (!c) return;
+        if (c.guild !== currentGuild) openGuild(c.guild);
+        currentChannel = cid;
+        currentChannelName = c.name;
+        currentTopic = c.topic;
+        S.typing = {};
+        typingText = "";
+        rateNote = "";
+        setSetting("lastGuild", c.guild);
+        setSetting("lastChannel", cid);
+        setSetting("lastGuildName", currentGuildName);
+        setSetting("lastChannelName", c.name);
+
+        var cached = S.cache[cid];
+        if (cached && cached.length && !force) {
+            fillModel(cached);                 // instant: show what we had...
+            moreBefore = true;
+            fetchNewer();                      // ...then catch up quietly
+        } else {
+            messageModel.clear();
+            loadingMessages = true;
+            var gen = cid;
+            request("GET", "/messages?channel=" + cid + "&limit=50", null, function (status, d) {
+                if (client.currentChannel !== gen) return;
+                client.loadingMessages = false;
+                if (status === 200 && d) {
+                    S.cache[cid] = [];
+                    client.addToCache(cid, d.messages);
+                    client.moreBefore = !!d.more_before;
+                    client.fillModel(d.messages);
+                    client.scheduleRead();
+                } else {
+                    client.notice(status === 0 ? "Couldn't load messages, will retry when online"
+                                               : "Couldn't load messages (" + status + ")");
+                }
+            }, 20000);
+        }
+        restartPoll();                          // long-poll now filtered to this channel
+    }
+
+    // After a reconnect or a cached open: fetch anything newer than what we show.
+    function fetchNewer() {
+        var last = null;
+        for (var i = messageModel.count - 1; i >= 0; i--) {
+            if (messageModel.get(i).sendState === "") { last = messageModel.get(i); break; }
+        }
+        if (!last) return;
+        var cid = currentChannel;
+        request("GET", "/messages?channel=" + cid + "&after=" + last.mid + "&limit=100", null, function (status, d) {
+            if (status !== 200 || !d || client.currentChannel !== cid) return;
+            if (d.gap) {
+                S.cache[cid] = [];
+                client.addToCache(cid, d.messages);
+                client.moreBefore = true;
+                client.fillModel(d.messages);
+            } else if (d.messages.length) {
+                client.addToCache(cid, d.messages);
+                client.appendMessages(d.messages);
+            }
+        }, 20000);
+    }
+
+    function loadOlder() {
+        if (loadingOlder || !moreBefore || messageModel.count === 0) return;
+        var first = messageModel.get(0);
+        if (first.sendState !== "") return;
+        loadingOlder = true;
+        var cid = currentChannel;
+        request("GET", "/messages?channel=" + cid + "&before=" + first.mid + "&limit=40", null, function (status, d) {
+            client.loadingOlder = false;
+            if (status !== 200 || !d || client.currentChannel !== cid) return;
+            client.moreBefore = !!d.more_before;
+            var msgs = d.messages;
+            if (!msgs.length) return;
+            var prev = null;
+            for (var i = 0; i < msgs.length; i++) {
+                var item = client.decorate(U.toItem(msgs[i]), prev);
+                messageModel.insert(i, item);
+                prev = item;
+            }
+            // The old first message may now be a continuation of the new last one.
+            var n = msgs.length;
+            if (n < messageModel.count) {
+                messageModel.setProperty(n, "grouped", U.grouped(messageModel.get(n - 1), messageModel.get(n)));
+                messageModel.setProperty(n, "day", U.dayBreak(messageModel.get(n - 1), messageModel.get(n)));
+            }
+            client.prepended(n);
+        }, 20000);
+    }
+
+    // Swipe support: neighbour channel in the current guild (delta = -1 / +1).
+    function neighbor(delta) {
+        var ids = S.order[currentGuild] || [];
+        var i = ids.indexOf(currentChannel);
+        if (i < 0 || ids.length < 2) return "";
+        return ids[(i + delta + ids.length) % ids.length];
+    }
+
+    // ======================================================================
+    // Read markers
+    // ======================================================================
+    Timer { id: readTimer; interval: 1200; onTriggered: client.markRead() }
+    function scheduleRead() {
+        if (appActive && chatVisible && viewerAtBottom && currentChannel !== "") readTimer.restart();
+    }
+    onViewerAtBottomChanged: scheduleRead()
+    onAppActiveChanged: scheduleRead()
+    onChatVisibleChanged: scheduleRead()
+    function markRead() {
+        var u = S.unread[currentChannel];
+        if (u && !u.has_unread && u.unread === 0) return;
+        request("POST", "/read", { channel: currentChannel }, function () {}, 10000);
+    }
+
+    // ======================================================================
+    // Sending: optimistic bubble -> outbox -> POST with nonce (safe to retry)
+    // ======================================================================
+    function appendPending(entry, state, note) {
+        var item = U.toItem({
+            id: "local-" + entry.nonce, nonce: entry.nonce, ts: Math.floor(new Date().getTime() / 1000),
+            author: { id: "me", name: meName || "You", avatar: "/avatar?s=40&name=" + encodeURIComponent(meName || "Y") },
+            text: entry.content, html: U.escapeHtml(entry.content), mine: true
+        });
+        item.sendState = state;
+        item.sendNote = note;
+        messageModel.append(decorate(item, lastItem()));
+        appended(1, true);
+    }
+
+    function setSendState(nonce, state, note) {
+        var i = indexOfNonce(nonce);
+        if (i < 0) return;
+        messageModel.setProperty(i, "sendState", state);
+        messageModel.setProperty(i, "sendNote", note);
+        for (var j = 0; j < S.outbox.length; j++)
+            if (S.outbox[j].nonce === nonce) S.outbox[j].state = state;
+    }
+
+    function dropFromOutbox(nonce) {
+        for (var j = 0; j < S.outbox.length; j++) {
+            if (S.outbox[j].nonce === nonce) { S.outbox.splice(j, 1); return; }
+        }
+    }
+
+    function send(text, replyTo) {
+        text = U.trim(text);
+        if (text === "" || currentChannel === "") return false;
+        var entry = { nonce: U.nonce(), channel: currentChannel, content: text, replyTo: replyTo || "", state: "sending" };
+        S.outbox.push(entry);
+        appendPending(entry, "sending", "");
+        if (connState === "online") deliver(entry);
+        else setSendState(entry.nonce, "queued", "Waiting for connection");
+        return true;
+    }
+
+    function deliver(entry) {
+        setSendState(entry.nonce, "sending", "");
+        var body = { channel: entry.channel, content: entry.content, nonce: entry.nonce };
+        if (entry.replyTo) body.reply_to = entry.replyTo;
+        request("POST", "/messages", body, function (status, d) {
+            if (status === 200 && d && d.message) {
+                if (entry.channel === client.currentChannel) client.appendMessages([d.message]);
+                client.dropFromOutbox(entry.nonce);
+                client.rateNote = "";
+            } else if (status === 429) {
+                var wait = d && d.retry_after ? d.retry_after : 2;
+                client.rateNote = "Slow down: sending again in " + Math.ceil(wait) + " s";
+                client.setSendState(entry.nonce, "waiting", "Rate limited, retrying…");
+                var t = timerComponent.createObject(client, { interval: Math.ceil(wait * 1000) + 100 });
+                t.triggered.connect(function () { t.destroy(); client.rateNote = ""; client.deliver(entry); });
+                t.start();
+            } else if (status === 0) {
+                // Unknown fate. Retrying with the same nonce is safe: the relay de-duplicates.
+                client.setSendState(entry.nonce, "queued", "Waiting for connection");
+            } else {
+                var why = d && d.detail ? d.detail : (d && d.error ? d.error : "error " + status);
+                client.setSendState(entry.nonce, "failed", "Not sent: " + why + ". Tap to retry.");
+            }
+        }, 20000);
+    }
+
+    function retry(nonce) {
+        for (var j = 0; j < S.outbox.length; j++)
+            if (S.outbox[j].nonce === nonce) { deliver(S.outbox[j]); return; }
+    }
+
+    function discard(nonce) {
+        dropFromOutbox(nonce);
+        var i = indexOfNonce(nonce);
+        if (i >= 0) messageModel.remove(i);
+    }
+
+    function flushOutbox() {
+        for (var j = 0; j < S.outbox.length; j++)
+            if (S.outbox[j].state === "queued") deliver(S.outbox[j]);
+    }
+
+    // Typing indicator for others: at most one POST per 8 s while composing.
+    // (Timestamps stay in JS: qreal is a 32-bit float on Symbian/ARM and would mangle ms values.)
+    function composing() {
+        var now = new Date().getTime();
+        if (now - S.lastTypingSent < 8000 || currentChannel === "" || connState !== "online") return;
+        S.lastTypingSent = now;
+        request("POST", "/typing", { channel: currentChannel }, function () {}, 10000);
+    }
+
+    function draft(cid) { return S.drafts[cid] || ""; }
+    function setDraft(cid, text) { S.drafts[cid] = text; }
+}

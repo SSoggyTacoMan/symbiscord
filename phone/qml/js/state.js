@@ -1,0 +1,15 @@
+// Mutable client state. Deliberately NOT `.pragma library` and imported only by
+// Client.qml: QML 1 `property variant` holds *copies* of JS objects, so maps
+// that must be mutated in place live here instead.
+
+var guilds = [];          // [{id, name, icon, channels: [...]}] from /bootstrap
+var channels = {};        // channelId -> {id, name, guild, category, topic}
+var unread = {};          // channelId -> {unread, mentions, has_unread}
+var order = {};           // guildId -> [channelId, ...] (for swipe prev/next)
+var cache = {};           // channelId -> [message json, ...] newest last (recent channels only)
+var cacheOrder = [];      // LRU of channel ids in `cache`
+var typing = {};          // user name -> ms timestamp of last typing event
+var outbox = [];          // [{nonce, channel, content, replyTo}] sends not yet confirmed
+var drafts = {};          // channelId -> composer text
+var pollXhr = null;       // in-flight long-poll XHR (a variant property would hold a useless copy)
+var lastTypingSent = 0;   // ms; never in a QML `real` (32-bit float on Symbian ARM)
