@@ -1,0 +1,29 @@
+[project]
+name = "symrelay"
+version = "1.0.0"
+description = "Discord relay for Symbian phones (bot token, plain HTTP + JSON on the LAN)"
+requires-python = ">=3.10"
+dependencies = [
+    "discord.py>=2.4",
+    "aiohttp>=3.9",
+    "pillow>=10.1",
+    "emoji>=2.8",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-aiohttp>=1.0"]
+
+[project.scripts]
+symrelay = "symrelay.__main__:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["symrelay"]

@@ -1,0 +1,290 @@
+"""The relay's brain: glues a Discord-ish backend to the cache, the event hub
+and the send limiter. The HTTP layer (api.py) is a thin shell around this.
+
+Backends (discord_bridge.Bridge, demo.DemoBackend) push incoming activity in
+via the ingest_* methods and answer pull requests (history, send, typing).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from typing import Protocol
+
+from .config import Config
+from .highlight import HighlightInput, HighlightRules, is_highlight
+from .hub import Hub
+from .ratelimit import TokenBucket
+from .render import snippet
+from .store import Store
+
+log = logging.getLogger("symrelay")
+
+MAX_CONTENT = 2000
+NONCE_TTL = 600  # seconds a send nonce is remembered for retry de-duplication
+
+
+class BackendError(Exception):
+    def __init__(self, status: int, code: str, detail: str = ""):
+        super().__init__(detail or code)
+        self.status, self.code, self.detail = status, code, detail
+
+
+class RateLimited(Exception):
+    def __init__(self, retry_after: float):
+        super().__init__("rate limited")
+        self.retry_after = retry_after
+
+
+class Backend(Protocol):
+    ready: bool
+
+    async def start(self, relay: "Relay") -> None: ...
+    async def stop(self) -> None: ...
+    def me(self) -> dict: ...
+    def guilds(self) -> list[dict]: ...
+    def channels(self, guild_id: int) -> list[dict]: ...
+    def channel_info(self, channel_id: int) -> dict | None: ...
+    def bot_role_ids(self, guild_id: int) -> set[int]: ...
+    async def history(
+        self, channel_id: int, limit: int, before: int | None = None, after: int | None = None
+    ) -> list[dict]: ...
+    async def send(
+        self, channel_id: int, content: str, nonce: str | None, reply_to: int | None
+    ) -> dict: ...
+    async def typing(self, channel_id: int) -> None: ...
+
+
+class Relay:
+    def __init__(self, config: Config, store: Store, backend: Backend):
+        self.config = config
+        self.store = store
+        self.backend = backend
+        self.hub = Hub()
+        self.bucket = TokenBucket(config.send_burst, config.send_interval)
+        self.started_at = time.time()
+        self._synced: set[int] = set()       # channels whose latest page we fetched this run
+        self._floor: dict[int, int] = {}     # oldest id from which the cache is gap-free
+        self._sends: dict[str, tuple[float, asyncio.Future]] = {}
+
+    # ------------------------------------------------------------------ highlight
+    def is_highlight(self, inp: HighlightInput, guild_id: int | None) -> bool:
+        me = self.backend.me()
+        rules = HighlightRules(
+            bot_id=int(me["id"]) if me.get("id") else 0,
+            user_ids=self.config.highlight_user_ids,
+            words=self.config.highlight_words,
+            bot_role_ids=self.backend.bot_role_ids(guild_id) if guild_id else set(),
+        )
+        try:
+            return is_highlight(inp, rules)
+        except Exception:  # a typo in the user-editable rule must not kill ingestion
+            log.exception("is_highlight failed; treating message as normal")
+            return False
+
+    def replies_to_mine(self, message_id: int | None) -> bool:
+        if not message_id:
+            return False
+        ref = self.store.get(message_id)
+        return bool(ref and ref.get("mine"))
+
+    # ------------------------------------------------------------------ ingest (push)
+    def set_ready(self, ready: bool) -> None:
+        self.hub.publish("status", ready=ready)
+
+    def ingest(self, msg: dict) -> None:
+        ch = int(msg["channel"])
+        if self.store.last_read(ch) is None:
+            # First sight of this channel is *this* message: Discord already bumped the
+            # channel's last_message_id to it, so seed the marker just before it, or
+            # the very message that woke us would count as read.
+            self.store.set_last_read(ch, int(msg["id"]) - 1)
+        self.store.put(msg)
+        self.hub.publish("msg", channel=msg["channel"], message=msg)
+        if msg.get("mine"):
+            self.store.set_last_read(ch, int(msg["id"]))
+        self._publish_unread(ch, ping=msg if msg.get("highlight") else None)
+        if int(msg["id"]) % 50 == 0:  # cheap, occasional
+            self.store.prune(ch)
+
+    def ingest_edit(self, msg: dict) -> None:
+        self.store.put(msg)
+        self.hub.publish("edit", channel=msg["channel"], message=msg)
+
+    def ingest_delete(self, channel_id: int, message_id: int) -> None:
+        self.store.mark_deleted(message_id)
+        self.hub.publish("del", channel=str(channel_id), id=str(message_id))
+        self._publish_unread(channel_id)
+
+    def ingest_typing(self, channel_id: int, user_id: int, name: str) -> None:
+        me = self.backend.me()
+        if str(user_id) == str(me.get("id")):
+            return
+        self.hub.publish("typing", channel=str(channel_id), user=name, user_id=str(user_id))
+
+    def tree_changed(self) -> None:
+        """Guilds/channels were added, removed or renamed: the phone should re-bootstrap."""
+        self.hub.publish("tree")
+
+    # ------------------------------------------------------------------ unread
+    def unread_state(self, channel_id: int, last_message_id: int | None) -> dict:
+        last_read = self.store.last_read(channel_id)
+        if last_read is None:
+            # First time we see this channel: everything before now counts as read.
+            start = max(last_message_id or 0, self.store.newest_id(channel_id))
+            self.store.set_last_read(channel_id, start)
+            last_read = start
+        unread, mentions = self.store.counts_since(channel_id, last_read)
+        has = unread > 0 or (last_message_id or 0) > last_read
+        return {"unread": unread, "mentions": mentions, "has_unread": has}
+
+    def _publish_unread(self, channel_id: int, ping: dict | None = None) -> None:
+        info = self.backend.channel_info(channel_id) or {}
+        state = self.unread_state(channel_id, info.get("last_message_id"))
+        fields = {"channel": str(channel_id), "guild": info.get("guild"), **state}
+        if ping:
+            fields["ping"] = {
+                "author": ping["author"]["name"],
+                "text": snippet(ping["text"], 80),
+                "channel_name": info.get("name", ""),
+                "id": ping["id"],
+            }
+        self.hub.publish("unread", **fields)
+
+    def mark_read(self, channel_id: int, message_id: int | None) -> dict:
+        if message_id is None:
+            info = self.backend.channel_info(channel_id) or {}
+            message_id = max(info.get("last_message_id") or 0, self.store.newest_id(channel_id))
+        self.store.set_last_read(channel_id, message_id)
+        self._publish_unread(channel_id)
+        info = self.backend.channel_info(channel_id) or {}
+        return self.unread_state(channel_id, info.get("last_message_id"))
+
+    # ------------------------------------------------------------------ queries (pull)
+    def guild_list(self) -> list[dict]:
+        out = []
+        for g in self.backend.guilds():
+            unread = mentions = 0
+            has = False
+            for c in self.backend.channels(int(g["id"])):
+                st = self.unread_state(int(c["id"]), c.get("last_message_id"))
+                unread += st["unread"]
+                mentions += st["mentions"]
+                has = has or st["has_unread"]
+            out.append({**g, "unread": unread, "mentions": mentions, "has_unread": has})
+        return out
+
+    def channel_list(self, guild_id: int) -> list[dict]:
+        out = []
+        for c in self.backend.channels(guild_id):
+            st = self.unread_state(int(c["id"]), c.get("last_message_id"))
+            c = {k: v for k, v in c.items() if k != "last_message_id"}
+            out.append({**c, **st})
+        return out
+
+    def bootstrap(self) -> dict:
+        guilds = []
+        for g in self.guild_list():
+            guilds.append({**g, "channels": self.channel_list(int(g["id"]))})
+        return {
+            "epoch": self.hub.epoch,
+            "seq": self.hub.seq,
+            "ready": self.backend.ready,
+            "me": self.backend.me(),
+            "guilds": guilds,
+        }
+
+    async def messages(
+        self, channel_id: int, after: int | None = None, before: int | None = None, limit: int = 50
+    ) -> dict:
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        limit = max(1, min(100, limit))
+
+        if channel_id not in self._synced:
+            page = await self.backend.history(channel_id, limit=50)
+            self.store.put_many(page)
+            self._synced.add(channel_id)
+            self._floor[channel_id] = 0 if len(page) < 50 else int(page[0]["id"])
+
+        floor = self._floor.get(channel_id, 0)
+
+        if before is not None:
+            local = self.store.before(channel_id, before, limit)
+            if len(local) == limit and int(local[0]["id"]) >= floor:
+                return {"messages": local, "more_before": True}
+            page = await self.backend.history(channel_id, limit=limit, before=before)
+            self.store.put_many(page)
+            if before >= floor:
+                self._floor[channel_id] = 0 if len(page) < limit else min(floor, int(page[0]["id"]))
+            return {"messages": page, "more_before": len(page) == limit}
+
+        if after is not None:
+            if after < floor:
+                # The phone is further behind than our gap-free cache: give it the latest page.
+                return {"messages": self.store.latest(channel_id, limit), "gap": True}
+            newer = self.store.after(channel_id, after, limit + 1)
+            if len(newer) > limit:
+                return {"messages": self.store.latest(channel_id, limit), "gap": True}
+            return {"messages": newer}
+
+        latest = self.store.latest(channel_id, limit)
+        more = len(latest) == limit or (bool(latest) and int(latest[0]["id"]) > floor)
+        return {"messages": latest, "more_before": more}
+
+    # ------------------------------------------------------------------ actions
+    def _expand_mentions(self, channel_id: int, content: str) -> str:
+        """'@Alice' typed on the phone becomes a real <@id> ping for authors seen recently."""
+        authors = self.store.recent_authors(channel_id)
+        if not authors:
+            return content
+
+        def sub(m: re.Match) -> str:
+            uid = authors.get(m.group(1).lower())
+            return "<@" + str(uid) + ">" if uid else m.group(0)
+
+        return re.sub(r"(?<![\w<])@([^\s@<>]+)", sub, content)
+
+    async def send(
+        self, channel_id: int, content: str, nonce: str | None, reply_to: int | None
+    ) -> dict:
+        content = (content or "").strip()
+        if not content:
+            raise BackendError(400, "empty_message")
+        if len(content) > MAX_CONTENT:
+            raise BackendError(400, "too_long", "max " + str(MAX_CONTENT) + " characters")
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+
+        now = time.monotonic()
+        for k in [k for k, (t, _) in self._sends.items() if now - t > NONCE_TTL]:
+            del self._sends[k]
+        if nonce and nonce in self._sends:
+            # A retry of a send we already performed (or are performing): same answer, no repost.
+            return await asyncio.shield(self._sends[nonce][1])
+
+        wait = self.bucket.take()
+        if wait:
+            raise RateLimited(wait)
+
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        if nonce:
+            self._sends[nonce] = (now, fut)
+        try:
+            msg = await self.backend.send(
+                channel_id, self._expand_mentions(channel_id, content), nonce, reply_to
+            )
+        except Exception as e:
+            self._sends.pop(nonce or "", None)  # failed: allow a genuine retry
+            fut.set_exception(e)
+            fut.exception()  # mark retrieved; concurrent waiters still see it
+            raise
+        fut.set_result(msg)
+        return msg
+
+    async def typing(self, channel_id: int) -> None:
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        await self.backend.typing(channel_id)
