@@ -47,15 +47,15 @@ Page {
                 wrapMode: Text.Wrap
                 color: T.textDim
                 font.pixelSize: T.fontSmall
-                text: "Run the relay on a computer on the same WLAN. It prints the address to use when it starts, for example http://192.168.1.20:8080"
+                text: "Enter your relay's address and key, for example https://1.2.3.4:8443. The first connection remembers the relay's certificate; after that, only that relay is trusted."
             }
 
             Text { textFormat: Text.PlainText; text: "Relay address"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: urlField
                 width: parent.width
-                text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl : "http://192.168.1."
-                placeholderText: "http://192.168.1.20:8080"
+                text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl : "https://"
+                placeholderText: "https://1.2.3.4:8443"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             }
 

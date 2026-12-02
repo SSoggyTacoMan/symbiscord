@@ -12,6 +12,8 @@
 #include <QtDeclarative/QDeclarativeEngine>
 #include <QtDeclarative/QDeclarativeView>
 
+#include "pinning.h"
+
 #ifdef Q_OS_SYMBIAN
 #include <eikenv.h>
 #include <eikappui.h>
@@ -39,6 +41,7 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
     app.setApplicationName(QLatin1String("Symbiscord"));
+    app.setOrganizationName(QLatin1String("Symbiscord"));  // QSettings location for cert pins
 
 #ifdef Q_OS_SYMBIAN
     // Portrait lock at the native level too, so the status pane never rotates mid-chat.
@@ -55,6 +58,11 @@ int main(int argc, char *argv[])
     view.setAttribute(Qt::WA_NoSystemBackground);
     view.viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
     view.viewport()->setAttribute(Qt::WA_NoSystemBackground);
+
+    // All QML networking (XHR + images) goes through the cert-pinning manager.
+    // static: must outlive the view's engine (locals are destroyed in reverse order).
+    static PinningNetworkAccessManagerFactory namFactory;
+    view.engine()->setNetworkAccessManagerFactory(&namFactory);
 
     view.setSource(pickSource());
     view.showFullScreen();

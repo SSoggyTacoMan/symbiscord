@@ -81,7 +81,7 @@ Item {
     }
     function saveRelay(url, key) {
         url = U.trim(url);
-        if (url.indexOf("://") < 0) url = "http://" + url;
+        if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
         relayUrl = url;
         relayKey = U.trim(key);
@@ -152,7 +152,7 @@ Item {
     // Onboarding check. cb(ok, message)
     function testRelay(url, key, cb) {
         url = U.trim(url);
-        if (url.indexOf("://") < 0) url = "http://" + url;
+        if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
         request("GET", "/health", null, function (status, d) {
             if (status === 0) cb(false, "Can't reach " + url + ". Same WLAN? Is the relay running?");

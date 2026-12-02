@@ -9,6 +9,7 @@ CONFIG += qt-components
 # Belle's ROM; no C++ uses it, so no MOBILITY build config is needed.
 
 SOURCES += main.cpp
+HEADERS += pinning.h
 RESOURCES += symbiscord.qrc
 OTHER_FILES += qml/*.qml qml/js/*.js
 
