@@ -7,6 +7,16 @@
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/platform_util.h"
+
+/* MBEDTLS_PLATFORM_ZEROIZE_ALT (see mbedtls_symbiscord_config.h): writes through a
+ * volatile pointer so the compiler can't drop them as dead stores. */
+void mbedtls_platform_zeroize(void *buf, size_t len)
+{
+    volatile unsigned char *p = (volatile unsigned char *)buf;
+    while (len--)
+        *p++ = 0;
+}
 
 struct ra_key {
     mbedtls_rsa_context rsa;

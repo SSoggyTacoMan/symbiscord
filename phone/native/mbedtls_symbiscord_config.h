@@ -20,4 +20,9 @@
 /* No 128-bit integer type on 32-bit ARM GCCE; plain C everywhere. */
 #define MBEDTLS_NO_UDBL_DIVISION
 
+/* platform_util.c's zeroize keeps memset's address in a static data pointer. On
+ * Symbian memset is a DLL import, and elf2e32 rejects data relocations to imports
+ * (E1065). racrypto.c provides mbedtls_platform_zeroize() instead. */
+#define MBEDTLS_PLATFORM_ZEROIZE_ALT
+
 #endif
