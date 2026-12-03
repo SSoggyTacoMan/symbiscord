@@ -28,19 +28,16 @@ jobs:
       - name: Pull toolchain image
         run: docker pull "$TOOLCHAIN"
 
-      - name: Show toolchain build script (for debugging the first runs)
-        run: |
-          docker run --rm --network none --entrypoint sh "$TOOLCHAIN" -c \
-            'ls -la /opt/toolchain; echo "------ build-project.sh ------"; cat /opt/toolchain/build-project.sh'
-
       - name: Build
         run: |
           set -o pipefail
           cp -r phone work
           mkdir -p out
+          # .github/sis-build.sh runs the image's three stages with full output and a
+          # time limit each (the image's own script hides output; run 1 hung silently).
           docker run --rm --network none \
-            -v "$PWD/work:/project" -v "$PWD/out:/out" -w /project \
-            "$TOOLCHAIN" /project 2>&1 | tee build.log
+            -v "$PWD/work:/project" -v "$PWD/out:/out" -v "$PWD/.github:/ci:ro" \
+            --entrypoint bash "$TOOLCHAIN" /ci/sis-build.sh 2>&1 | tee build.log
 
       - name: Collect .sis
         if: always()
