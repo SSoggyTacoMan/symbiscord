@@ -568,7 +568,10 @@ var hub = {
             var i = self.waiters.indexOf(w);
             if (i < 0) return;
             self.waiters.splice(i, 1);
-            cb({ epoch: self.epoch, seq: self.seq, events: [] });
+            // A publish may have queued a wake just before the deadline: deliver those
+            // events rather than advancing the cursor past them.
+            var evs = self.collect(w.since, w.channel);
+            cb({ epoch: self.epoch, seq: evs.length ? evs[evs.length - 1].seq : self.seq, events: evs });
         }, timeoutMs);
         this.waiters.push(w);
         return {
@@ -605,6 +608,7 @@ var bucket = {
 // ==========================================================================
 
 var token = "";
+var sessionGen = 0;             // init/shutdown/account change: stale callbacks are dropped
 var me = null;                 // {id, username, global_name, avatar, discriminator}
 var users = {};                // id -> user
 var guilds = {};               // id -> guild (see addGuild)
@@ -612,6 +616,9 @@ var channels = {};             // id -> channel (see addChannel)
 var acked = {};                // channel id -> last acked message id (Discord read state)
 var members = {};              // gid + ":" + uid -> {nick, roles, avatar}, from messages
 var membersCount = 0;
+var deletedMsgs = {};          // cid + ":" + id -> when removed (history fetch races)
+var deletedMsgsCount = 0;
+var goneGuilds = {};           // guilds deleted while a role fetch was in flight
 var ready = false;             // gateway session up
 var everReady = false;         // a READY arrived since sign-in
 var synced = {};               // channels whose latest page was fetched this session
@@ -715,6 +722,25 @@ function addGuild(g) {
     var ms = g.members || [];
     for (var n = 0; n < ms.length; n++)
         if (ms[n].user) rememberMember(g.id, ms[n].user.id, ms[n]);
+}
+
+// The native socket drops `members` from frames over 64 KiB, so a GUILD_CREATE for a
+// big or newly joined guild can arrive without our own member. Fetch it before the
+// channel tree is built: role-gated channels depend on those roles.
+function fetchSelfMember(g) {
+    api("GET", "/users/@me/guilds/" + g.id + "/member", null, function (err, m) {
+        if (!token || goneGuilds[g.id]) return;
+        if (!err && m && m.user && me && m.user.id === me.id)
+            rememberMember(g.id, me.id, m);
+        if (!own(guilds, g.id)) {
+            addGuild(g);
+        } else if (me) {
+            var mine = memberOf(g.id, me.id);
+            if (mine) guilds[g.id].member = mine;
+        }
+        hub.publish("tree", {});
+        subscribeAll();
+    });
 }
 
 function addChannel(c) {
@@ -1046,9 +1072,27 @@ function ingestEdit(msg) {
 }
 
 function ingestDelete(cid, id) {
+    // Remember the tombstone: a history page fetched just before this delete can
+    // still arrive afterwards and must not put the message back.
+    var k = cid + ":" + id;
+    if (!own(deletedMsgs, k)) deletedMsgsCount++;
+    deletedMsgs[k] = now();
+    if (deletedMsgsCount > 2000) pruneDeletedMsgs();
     store.remove(cid, id);
     hub.publish("del", { channel: cid, id: id });
     publishUnread(cid);
+}
+
+function pruneDeletedMsgs() {
+    var cutoff = now() - 600000, keep = {}, n = 0, k;
+    for (k in deletedMsgs)
+        if (own(deletedMsgs, k) && deletedMsgs[k] >= cutoff) { keep[k] = deletedMsgs[k]; n++; }
+    deletedMsgs = keep;
+    deletedMsgsCount = n;
+}
+
+function wasDeleted(cid, id) {
+    return own(deletedMsgs, cid + ":" + id);
 }
 
 function readElsewhere(cid, id) {
@@ -1189,7 +1233,10 @@ function send(cid, content, nonce, replyTo, cb) {
     if (nonce) sends[nonce] = entry;
     var body = { content: expandMentions(cid, content), tts: false, flags: 0,
                  allowed_mentions: { parse: ["users"], replied_user: false } };
-    if (nonce) body.nonce = nonce;
+    if (nonce) {
+        body.nonce = nonce;
+        body.enforce_nonce = true;   // a retry returns the message Discord already made
+    }
     if (replyTo) body.message_reference = { message_id: String(replyTo), channel_id: cid, fail_if_not_exists: false };
     api("POST", "/channels/" + cid + "/messages", body, function (err, m) {
         var w = entry.waiters;
@@ -1216,8 +1263,10 @@ function resetSession() {
 function accountSeen(uid) {
     var prev = E.kvGet("account_id");
     if (prev && prev !== uid) {
+        sessionGen++;       // drop REST replies that still belong to the old account
         store.reset();
         resetSession();
+        hub.reset();        // never replay the previous account's events
     }
     E.kvSet("account_id", uid);
 }
@@ -1291,6 +1340,7 @@ function applyIdentity() {
 // cb(err, data). err: BackendError (+ retryAfter on 429)
 function api(method, path, body, cb) {
     if (!token) return later(function () { cb(new BackendError(409, "signed_out")); });
+    var gen = sessionGen;            // an account switch or shutdown ends this request
     var headers = {
         "Authorization": token,
         "Accept": "*/*",
@@ -1305,6 +1355,7 @@ function api(method, path, body, cb) {
     }
     var sentWith = token;
     E.http(method, API + path, headers, data, function (status, text, retryAfter) {
+        if (gen !== sessionGen) return;          // another account is signed in now
         var json = null;
         try { json = text ? JSON.parse(text) : null; } catch (e) {}
         if (status >= 200 && status < 300) return cb(null, json);
@@ -1326,17 +1377,24 @@ function api(method, path, body, cb) {
 
 // Newest `limit` messages (before `before`), rendered, oldest first.
 function history(cid, limit, before, cb, retried) {
+    var gen = sessionGen;
     var path = "/channels/" + cid + "/messages?limit=" + limit + (before ? "&before=" + before : "");
     api("GET", path, null, function (err, list) {
         if (err) {
             if (err.status === 429 && !retried && err.retryAfter <= 5)
-                return E.setTimeout(function () { history(cid, limit, before, cb, true); }, err.retryAfter * 1000 + 100);
+                return E.setTimeout(function () {
+                    if (gen === sessionGen) history(cid, limit, before, cb, true);
+                }, err.retryAfter * 1000 + 100);
             if (err.status === 403) err = new BackendError(403, "forbidden", "you can't read this channel's history");
             return cb(err);
         }
         var out = [];
         list = list || [];
-        for (var i = list.length - 1; i >= 0; i--) out.push(renderMsg(list[i]));
+        for (var i = list.length - 1; i >= 0; i--) {
+            // A delete that raced this fetch wins: never store or return the old copy.
+            if (wasDeleted(cid, String(list[i].id))) continue;
+            out.push(renderMsg(list[i]));
+        }
         out.sort(function (a, b) { return sfCmp(a.id, b.id); });
         cb(null, out);
     });
@@ -1426,6 +1484,9 @@ function identify() {
 }
 
 function gwMessage(text) {
+    // A socket can deliver a queued frame after logout/shutdown closed it. Only the
+    // live session may change state (READY included).
+    if (gw.state !== "open") return;
     var p;
     try { p = JSON.parse(text); } catch (e) { E.log("direct: bad gateway frame"); return; }
     if (p.s !== null && p.s !== undefined) gw.seq = p.s;
@@ -1611,9 +1672,14 @@ function dispatch(t, d) {
         hub.publish("status", { ready: true });
         break;
     case "GUILD_CREATE":
+        delete goneGuilds[d.id];
         if (me && d.members) {
             for (i = 0; i < d.members.length; i++)
                 if (d.members[i].user && d.members[i].user.id === me.id) rememberMember(d.id, me.id, d.members[i]);
+        }
+        if (me && !memberOf(d.id, me.id)) {
+            fetchSelfMember(d);      // roles first: the channel tree needs them
+            break;
         }
         addGuild(d);
         hub.publish("tree", {});
@@ -1628,7 +1694,10 @@ function dispatch(t, d) {
         break;
     case "GUILD_DELETE":
         if (d.unavailable && guilds[d.id]) guilds[d.id].unavailable = true;
-        else removeGuild(d.id);
+        else {
+            goneGuilds[d.id] = true;
+            removeGuild(d.id);
+        }
         hub.publish("tree", {});
         break;
     case "CHANNEL_CREATE":
@@ -1736,12 +1805,23 @@ function saveToken(t) {
 function signIn(t) {
     t = String(t).replace(/^\s+/, "").replace(/\s+$/, "");
     gwStop();
+    sessionGen++;
     saveToken(t);
     me = null;
+    users = {};
+    guilds = {};
+    channels = {};
+    acked = {};
+    members = {};
+    membersCount = 0;
+    subscribed = {};
+    goneGuilds = {};
     everReady = false;
     ready = false;
     ackToken = null;
+    store.reset();          // the old account's cache and read markers are not ours
     resetSession();
+    hub.reset();            // stale cursors must reset, not see the old account's events
     hub.publish("tree", {});
     gwConnect();
 }
@@ -1749,6 +1829,7 @@ function signIn(t) {
 function signOut(revoke) {
     var old = token;
     gwStop();
+    sessionGen++;
     if (revoke && old) {
         // Invalidate the token at Discord too: it was stored on this phone.
         E.http("POST", API + "/auth/logout",
@@ -1766,10 +1847,12 @@ function signOut(revoke) {
     members = {};
     membersCount = 0;
     subscribed = {};
+    goneGuilds = {};
     everReady = false;
     ready = false;
     store.reset();
     resetSession();
+    hub.reset();            // no private messages from the ended session can be replayed
     flushBootstrapWaiters();
     hub.publish("status", { ready: false });
     hub.publish("tree", {});
@@ -2072,6 +2155,7 @@ function route(method, p, body, done) {
     case "POST /login/token":
         var tk = String(body.token || "").replace(/^\s+/, "").replace(/\s+$/, "");
         if (!looksLikeToken(tk)) throw new BackendError(400, "bad_token", "That doesn't look like a Discord token.");
+        qr.serial++;             // a QR ticket POST still in flight must not undo this
         qrStop();
         qrSet("done");
         signIn(tk);
@@ -2079,6 +2163,7 @@ function route(method, p, body, done) {
         return null;
     case "POST /logout":
         if (body.confirm !== "yes") throw new BackendError(400, "confirm_required", 'send {"confirm":"yes"}');
+        qr.serial++;             // and a pending QR sign-in must not sign us back in
         qrStop();
         qrSet("idle");
         signOut(true);
@@ -2098,6 +2183,7 @@ function loginStatus() {
 
 function init(env) {
     E = env;
+    var gen = ++sessionGen;
     // .pragma library state outlives DirectBackend.qml: start clean after a mode switch.
     gw.state = "idle";
     gw.sessionId = null;
@@ -2113,6 +2199,7 @@ function init(env) {
     store.lru = [];
     resetSession();
     hub.epoch = E.randomHex(4);
+    hub.log = [];
     bucket.updated = now();
     launchId = uuid4();
     heartbeatSessionId = uuid4();
@@ -2120,6 +2207,7 @@ function init(env) {
     token = E.kvGet("token") || "";
     applyIdentity();
     loadBuildNumber(function () {
+        if (gen !== sessionGen) return;    // direct mode was left while this was in flight
         applyIdentity();
         if (token) gwConnect();
     });
@@ -2127,6 +2215,9 @@ function init(env) {
 
 // Leaving direct mode (switched to relay mode in settings): drop the sessions.
 function shutdown() {
+    sessionGen++;
+    qr.serial++;               // a pending QR ticket exchange belongs to the old session
     gwStop();
     qrStop();
+    if (qr.state === "preparing") qrSet("idle");  // a late keygen must not start QR sign-in
 }

@@ -50,12 +50,14 @@ Page {
                 Button {
                     text: "Relay"
                     height: T.touch
+                    enabled: !page.busy
                     checked: page.choice === "relay"
                     onClicked: { page.choice = "relay"; page.result = ""; }
                 }
                 Button {
                     text: "Direct"
                     height: T.touch
+                    enabled: !page.busy
                     checked: page.choice === "direct"
                     onClicked: { page.choice = "direct"; page.result = ""; }
                 }
@@ -84,9 +86,10 @@ Page {
                 visible: page.choice === "direct"
                 width: parent.width
                 height: T.touch
+                enabled: !page.busy
                 text: page.client && page.client.direct ? "Keep direct mode" : "Use direct mode"
                 onClicked: {
-                    page.modeChanged = !page.client.direct;
+                    page.modeChanged = page.modeChanged || !page.client.direct;
                     page.client.setMode("direct");
                     saveTimer.start();
                 }

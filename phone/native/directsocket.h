@@ -53,7 +53,7 @@ private:
 
     void processFrames();
     void deliver(const QByteArray &payload);
-    void sendFrame(int opcode, const QByteArray &payload);
+    bool sendFrame(int opcode, const QByteArray &payload);
     void finish(int code, const QString &reason);
     void resetInflate();
 
@@ -66,11 +66,14 @@ private:
     QByteArray m_key;       // Sec-WebSocket-Key we sent
     QByteArray m_in;        // unparsed bytes from the socket
     QByteArray m_fragment;  // payload of a fragmented message so far
-    int m_fragmentOpcode;
+    int m_fragmentOpcode;   // 0 = no fragmented message in progress
     bool m_zlib;
     z_stream_s *m_z;
     QByteArray m_zpending;  // zlib-stream bytes until a 00 00 FF FF flush marker
     QString m_lastError;
+    bool m_closeReceived;   // peer sent a Close frame (its code/reason are below)
+    int m_peerCode;
+    QString m_peerReason;
     QTimer m_handshakeTimer;
     QTimer m_closeTimer;     // gives up waiting for the server's close reply
 };

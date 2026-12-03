@@ -36,16 +36,15 @@ static int osEntropy(void *, unsigned char *buf, size_t len)
 #endif
 }
 
-QByteArray Native::randomBytes(int n)
+bool Native::secureRandomBytes(int n, QByteArray *out)
 {
-    QByteArray out(n, '\0');
-    if (osEntropy(0, (unsigned char *)out.data(), (size_t)n) != 0) {
-        // Only WebSocket masks and keys use this without checking; a mask needs to be
-        // unpredictable to proxies, not secret. Fall back to qrand rather than fail.
-        for (int i = 0; i < n; ++i)
-            out[i] = (char)(qrand() & 0xff);
-    }
-    return out;
+    if (n < 0)
+        return false;
+    QByteArray bytes(n, '\0');
+    if (osEntropy(0, (unsigned char *)bytes.data(), (size_t)n) != 0)
+        return false;  // never guess: callers must fail the operation instead
+    *out = bytes;
+    return true;
 }
 
 // ---------------------------------------------------------------- headers / hosts
@@ -122,7 +121,10 @@ bool Native::isRelayHost(const QString &host, int port)
 
 QString Native::randomHex(int bytes)
 {
-    return QString::fromLatin1(randomBytes(qBound(1, bytes, 64)).toHex());
+    QByteArray b;
+    if (!secureRandomBytes(qBound(1, bytes, 64), &b))
+        return QString();  // entropy not ready; the caller gets an empty id
+    return QString::fromLatin1(b.toHex());
 }
 
 void Native::setQrText(const QString &text)

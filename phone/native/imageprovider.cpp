@@ -11,6 +11,7 @@
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
+#include <QtGui/QImageIOHandler>
 #include <QtGui/QImageReader>
 #include <QtGui/QPainter>
 #include <QtNetwork/QNetworkAccessManager>
@@ -22,8 +23,27 @@
 
 static const int MIN_PX = 16, MAX_PX = 360;
 static const qint64 MAX_FETCH = 8 * 1024 * 1024;
+static const qint64 MAX_DECODE_BYTES = 16 * 1024 * 1024;  // full-size raster budget
 static const int CACHE_FILES = 600;
 static const QRgb BG = qRgb(0, 0, 0);  // bgChat, like the relay's media.py
+
+// Stops the event loop as soon as a reply grows past MAX_FETCH, so the phone never
+// buffers a whole oversized CDN response just to reject it afterwards.
+class FetchLoop : public QEventLoop
+{
+    Q_OBJECT
+public:
+    FetchLoop() : exceeded(false) {}
+    bool exceeded;
+public slots:
+    void onProgress(qint64 received, qint64 total)
+    {
+        if (received > MAX_FETCH || total > MAX_FETCH) {
+            exceeded = true;
+            quit();
+        }
+    }
+};
 
 static QByteArray fromBase64Url(const QString &s)
 {
@@ -36,6 +56,14 @@ static QByteArray fromBase64Url(const QString &s)
 
 // ---------------------------------------------------------------- disk cache
 
+static void pruneCache(const QString &dir)
+{
+    QDir d(dir);
+    const QFileInfoList files = d.entryInfoList(QDir::Files, QDir::Time);  // newest first
+    for (int i = CACHE_FILES; i < files.size(); ++i)
+        QFile::remove(files.at(i).absoluteFilePath());
+}
+
 static QString cacheDir()
 {
     static QString dir;
@@ -47,11 +75,7 @@ static QString cacheDir()
             dir = QDir::tempPath();
         dir += QLatin1String("/img");
         QDir().mkpath(dir);
-        // Keep it bounded: on first use per run, drop the oldest files over the limit.
-        QDir d(dir);
-        const QFileInfoList files = d.entryInfoList(QDir::Files, QDir::Time);  // newest first
-        for (int i = CACHE_FILES; i < files.size(); ++i)
-            QFile::remove(files.at(i).absoluteFilePath());
+        pruneCache(dir);   // first use per run
     }
     return dir;
 }
@@ -61,6 +85,18 @@ static QString cachePath(const QString &id)
     return cacheDir() + QLatin1Char('/') +
            QString::fromLatin1(QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha1).toHex()) +
            QLatin1String(".jpg");
+}
+
+// Save through the cache, pruning in batches so disk use stays bounded during a run.
+static void cacheSave(const QString &path, const QImage &img, int quality)
+{
+    if (!img.save(path, "JPG", quality))
+        return;
+    static QMutex lock;
+    static int writes = 0;
+    QMutexLocker l(&lock);
+    if (++writes % 32 == 0)
+        pruneCache(QFileInfo(path).absolutePath());
 }
 
 // ---------------------------------------------------------------- fetching
@@ -78,15 +114,19 @@ static QByteArray fetch(const QUrl &url)
     if (!ua.isEmpty())
         req.setRawHeader("User-Agent", ua);
     QNetworkReply *reply = t_nam.localData()->get(req);
-    QEventLoop loop;
+    FetchLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
     QObject::connect(&timer, SIGNAL(timeout()), &loop, SLOT(quit()));
     QObject::connect(reply, SIGNAL(finished()), &loop, SLOT(quit()));
+    QObject::connect(reply, SIGNAL(downloadProgress(qint64,qint64)),
+                     &loop, SLOT(onProgress(qint64,qint64)));
     timer.start(20000);
     loop.exec();
     QByteArray data;
-    if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
+    if (loop.exceeded) {
+        reply->abort();
+    } else if (reply->isFinished() && reply->error() == QNetworkReply::NoError) {
         if (reply->bytesAvailable() <= MAX_FETCH)
             data = reply->readAll();
     } else {
@@ -129,11 +169,18 @@ static QImage shrink(const QByteArray &data, int px, bool round)
     buf.setData(data);
     buf.open(QIODevice::ReadOnly);
     QImageReader reader(&buf);
-    QSize s = reader.size();
+    const QSize orig = reader.size();
     // Decode big JPEGs straight to a smaller size: much less memory on the phone.
-    if (s.isValid() && (s.width() > px * 2 || s.height() > px * 2)) {
-        s.scale(px * 2, px * 2, round ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio);
-        reader.setScaledSize(s);
+    if (orig.isValid() && (orig.width() > px * 2 || orig.height() > px * 2)) {
+        QSize scaled = orig;
+        scaled.scale(px * 2, px * 2, round ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio);
+        if (reader.supportsOption(QImageIOHandler::ScaledSize)) {
+            reader.setScaledSize(scaled);
+        } else if ((qint64)orig.width() * orig.height() * 4 > MAX_DECODE_BYTES) {
+            // Qt 4.8's PNG handler decodes at full size first: refuse a raster that
+            // would not fit the app's heap rather than die trying.
+            return QImage();
+        }
     }
     QImage img = reader.read();  // first frame of a GIF
     if (img.isNull())
@@ -189,7 +236,7 @@ static QImage qrImage(const QString &text, int maxPx)
                                                 qrcodegen_Mask_AUTO, true))
         return QImage();
     const int modules = qrcodegen_getSize(qr);
-    const int border = 2;
+    const int border = 4;   // the standard quiet zone
     const int scale = qMax(2, maxPx / (modules + 2 * border));
     const int side = (modules + 2 * border) * scale;
     QImage img(side, side, QImage::Format_RGB32);
@@ -230,10 +277,12 @@ QImage SymbiscordImageProvider::requestImage(const QString &id, QSize *size, con
                     out = shrink(data, px, parts.at(2) == QLatin1String("c"));
             }
             if (!out.isNull())
-                out.save(path, "JPG", px <= 160 ? 70 : 80);
+                cacheSave(path, out, px <= 160 ? 70 : 80);
         }
     }
     if (size)
         *size = out.size();
     return out;
 }
+
+#include "imageprovider.moc"

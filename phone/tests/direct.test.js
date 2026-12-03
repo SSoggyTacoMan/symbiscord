@@ -509,6 +509,7 @@ test("send: mention expansion, allowed_mentions, nonce de-duplication, rate limi
     assert.equal(sent[0].body.content, "<@" + ALICE + "> and @nobody, mail@x");
     assert.deepEqual(sent[0].body.allowed_mentions, { parse: ["users"], replied_user: false });
     assert.equal(sent[0].body.nonce, "p1");
+    assert.equal(sent[0].body.enforce_nonce, true, "a lost response must not post twice");
     assert.deepEqual(sent[0].body.message_reference, { message_id: "123", channel_id: GENERAL, fail_if_not_exists: false });
     assert.equal(r1.data.message.mine, true);
     assert.equal(r1.data.message.nonce, "p1");
@@ -776,4 +777,63 @@ test("unknown routes and signed-out sends", () => {
     const h = d.run("GET", "/health").data;
     assert.equal(h.app, "symrelay");
     assert.equal(h.direct, true);
+});
+
+// ---------------------------------------------------------------- review regressions
+
+test("history does not reinsert a message deleted while the fetch was in flight", () => {
+    const d = boot();
+    const id = snow(Date.UTC(2026, 11, 3, 13), 1);
+    const pending = d.req("GET", "/messages?channel=" + GENERAL);
+    const call = d.env.calls.find((c) => /\/channels\/\d+\/messages\?limit=50$/.test(c.url));
+    assert.ok(call, "history request reached Discord");
+    d.dispatch("MESSAGE_DELETE", { channel_id: GENERAL, id: id });
+    call.cb(200, JSON.stringify([msg(id, GENERAL, ALICE, "gone before it landed")]));
+    d.env.advance(20);
+    assert.equal(pending.done, true);
+    assert.deepEqual(pending.data.messages, []);
+});
+
+test("gateway frames from a stopped session are ignored", () => {
+    const d = boot();
+    d.ctx.shutdown();
+    d.dispatch("READY", readyPayload({ user: { id: "100000000000000099", username: "other" } }));
+    assert.equal(d.ctx.me.id, ME, "stale READY did not replace the account");
+});
+
+test("logout resets the event log so a stale cursor gets reset, not old messages", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    d.env.randomHex = (n) => "cd".repeat(n);   // make the post-logout epoch differ
+    d.run("POST", "/logout", { confirm: "yes" });
+    const poll = d.run("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=0");
+    assert.equal(poll.data.reset, true);
+    assert.deepEqual(poll.data.events, []);
+});
+
+test("GUILD_CREATE without members fetches our roles before building the tree", () => {
+    const gid = "200000000000000099", cid = "300000000000000099";
+    const d = boot({ routes: [(r) => /\/users\/@me\/guilds\/\d+\/member$/.test(r.url)
+        ? [200, { user: { id: ME }, roles: [ROLE_STAFF] }] : undefined] });
+    d.dispatch("GUILD_CREATE", {
+        id: gid,
+        properties: { name: "New Server", owner_id: BOB },
+        roles: [
+            { id: gid, name: "@everyone", permissions: String(1024 | 65536), position: 0, color: 0 },
+            { id: ROLE_STAFF, name: "Staff", permissions: "0", position: 3, color: 0 },
+        ],
+        channels: [{
+            id: cid, type: 0, name: "staff-only", position: 0,
+            permission_overwrites: [
+                { id: gid, type: 0, allow: "0", deny: "1024" },
+                { id: ROLE_STAFF, type: 0, allow: "1024", deny: "0" },
+            ],
+        }],
+    });
+    assert.equal(d.run("GET", "/bootstrap").data.guilds.some((g) => g.id === gid), false,
+                 "tree waits for our member/roles");
+    d.env.advance(10);
+    const g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
+    assert.ok(g, "guild arrives after the role fetch");
+    assert.deepEqual(g.channels.map((c) => c.name), ["staff-only"]);
 });

@@ -38,7 +38,7 @@ public:
     ~Native();
 
     // ---- used from C++ (network manager, sockets, image provider) ----
-    static QByteArray randomBytes(int n);
+    static bool secureRandomBytes(int n, QByteArray *out);  // false: no entropy, never guesses
     static QByteArray userAgent();
     static QList<QPair<QByteArray, QByteArray> > discordHeaders();
     static bool isDiscordHost(const QString &host);

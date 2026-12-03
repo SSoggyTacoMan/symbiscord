@@ -21,17 +21,24 @@ def drop(v):
 
 def run(text):
     p = subprocess.run([BIN] + KEYS, input=text.encode(), capture_output=True)
-    return p.stdout.decode()
+    return p.returncode, p.stdout.decode()
 
 random.seed(7)
 for i in range(3000):
     doc = gen()
     indent = random.choice([None, 1, "\t"])
     text = json.dumps(doc, indent=indent, ensure_ascii=random.random() < 0.5)
-    out = run(text)
-    if out == "ERR" or json.loads(out) != drop(json.loads(text)):
-        print("MISMATCH", text[:300], "->", out[:300]); sys.exit(1)
-for bad in ['{"a":1', '{"a" 1}', '[1,]x', '"unterminated', '{"a":1}}', '', '{,}']:
-    if run(bad) != "ERR":
-        print("accepted bad input", repr(bad)); sys.exit(1)
+    code, out = run(text)
+    if code != 0 or out == "ERR" or json.loads(out) != drop(json.loads(text)):
+        print("MISMATCH", text[:300], "->", out[:300], "exit", code); sys.exit(1)
+# Invalid documents: the driver's designated failure is exit 1 with "ERR".
+for bad in ['{"a":1', '{"a" 1}', '[1,]x', '"unterminated', '{"a":1}}', '', '{,}',
+            '{"x":bogus,"ok":true}', '{"a":"\\q"}', '{"a":01}', '{"a":1.}']:
+    code, out = run(bad)
+    if code != 1 or out != "ERR":
+        print("accepted bad input", repr(bad), "exit", code, "->", repr(out)); sys.exit(1)
+# Escaped spellings of a drop key must be dropped too.
+code, out = run('{"\\u0070resences":1,"ok":true}')
+if code != 0 or json.loads(out) != {"ok": True}:
+    print("escaped drop key survived", code, out); sys.exit(1)
 print("slim OK (3000 fuzz docs + bad inputs)")

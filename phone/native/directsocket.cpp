@@ -24,9 +24,20 @@ static const char *const kDropKeys[] = {
 static const int SLIM_ABOVE = 64 * 1024;
 static const int MAX_MESSAGE = 24 * 1024 * 1024;  // refuse anything bigger than this
 
+// Case-insensitive membership in a comma-separated header value ("keep-alive, Upgrade").
+static bool headerHasToken(const QByteArray &value, const char *token)
+{
+    const QByteArray wanted = QByteArray(token).toLower();
+    const QList<QByteArray> parts = value.split(',');
+    for (int i = 0; i < parts.size(); ++i)
+        if (parts.at(i).trimmed().toLower() == wanted)
+            return true;
+    return false;
+}
+
 DirectSocket::DirectSocket(QObject *parent)
     : QObject(parent), m_socket(0), m_state(Idle), m_port(443), m_fragmentOpcode(0),
-      m_zlib(false), m_z(0)
+      m_zlib(false), m_z(0), m_closeReceived(false), m_peerCode(1005)
 {
     m_handshakeTimer.setSingleShot(true);
     m_handshakeTimer.setInterval(20000);
@@ -54,6 +65,7 @@ void DirectSocket::resetInflate()
 
 void DirectSocket::open(const QString &url, const QString &origin)
 {
+    const bool wasConnected = isConnected();
     if (m_socket) {
         m_socket->disconnect(this);
         m_socket->abort();
@@ -64,7 +76,11 @@ void DirectSocket::open(const QString &url, const QString &origin)
     resetInflate();
     m_in.clear();
     m_fragment.clear();
+    m_fragmentOpcode = 0;
     m_lastError.clear();
+    m_closeReceived = false;
+    m_peerCode = 1005;
+    m_peerReason.clear();
 
     const QUrl u(url);
     m_host = u.host();
@@ -83,6 +99,8 @@ void DirectSocket::open(const QString &url, const QString &origin)
             delete m_z;
             m_z = 0;
             m_state = Done;
+            if (wasConnected)
+                emit connectedChanged();
             emit closed(-1, QLatin1String("zlib init failed"));
             return;
         }
@@ -97,6 +115,8 @@ void DirectSocket::open(const QString &url, const QString &origin)
     connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
     m_state = Connecting;
     m_handshakeTimer.start();
+    if (wasConnected)
+        emit connectedChanged();
     // Certificates are verified against the phone's CA store (Reborn ships current
     // roots). No exceptions: a bad certificate ends the connection.
     m_socket->connectToHostEncrypted(m_host, m_port);
@@ -105,7 +125,12 @@ void DirectSocket::open(const QString &url, const QString &origin)
 void DirectSocket::onEncrypted()
 {
     m_state = Handshake;
-    m_key = Native::randomBytes(16).toBase64();
+    QByteArray key;
+    if (!Native::secureRandomBytes(16, &key)) {
+        finish(-1, QLatin1String("no secure randomness for the handshake"));
+        return;
+    }
+    m_key = key.toBase64();
     QByteArray req;
     req += "GET " + m_resource.toLatin1() + " HTTP/1.1\r\n";
     req += "Host: " + m_host.toLatin1() + "\r\n";
@@ -136,14 +161,26 @@ void DirectSocket::onReadyRead()
         const QByteArray expected = QCryptographicHash::hash(
             m_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", QCryptographicHash::Sha1).toBase64();
         const QList<QByteArray> lines = head.split('\n');
-        bool upgraded = !lines.isEmpty() && lines.first().contains(" 101");
-        bool accepted = false;
+        const QList<QByteArray> status = lines.isEmpty() ? QList<QByteArray>()
+                                                        : lines.first().trimmed().split(' ');
+        bool upgraded = status.size() >= 2 && status.at(0).startsWith("HTTP/") &&
+                        status.at(1) == "101";
+        bool accepted = false, hasUpgrade = false, hasConnectionUpgrade = false;
         for (int i = 1; i < lines.size(); ++i) {
             const QByteArray line = lines.at(i).trimmed();
-            if (line.toLower().startsWith("sec-websocket-accept:"))
-                accepted = line.mid(21).trimmed() == expected;
+            const int colon = line.indexOf(':');
+            if (colon < 0)
+                continue;
+            const QByteArray name = line.left(colon).trimmed().toLower();
+            const QByteArray value = line.mid(colon + 1).trimmed().toLower();
+            if (name == "sec-websocket-accept")
+                accepted = line.mid(colon + 1).trimmed() == expected;
+            else if (name == "upgrade")
+                hasUpgrade = headerHasToken(value, "websocket");
+            else if (name == "connection")
+                hasConnectionUpgrade = headerHasToken(value, "upgrade");
         }
-        if (!upgraded || !accepted) {
+        if (!upgraded || !accepted || !hasUpgrade || !hasConnectionUpgrade) {
             finish(-1, QLatin1String("server refused the WebSocket: ") +
                            QString::fromLatin1(lines.isEmpty() ? QByteArray() : lines.first().trimmed()));
             return;
@@ -177,8 +214,17 @@ void DirectSocket::processFrames()
             return;
         QByteArray payload = m_in.mid((int)f.header, (int)f.length);
         m_in.remove(0, total);
-        if (f.masked)
-            ws_apply_mask((unsigned char *)payload.data(), payload.size(), f.mask, 0);
+        if (f.masked) {
+            // RFC 6455 5.1: a client must fail the connection on a masked server frame.
+            finish(1002, QLatin1String("masked server frame"));
+            return;
+        }
+        if (f.opcode >= 8 && (!f.fin || payload.size() > 125)) {
+            finish(1002, QLatin1String("bad control frame"));
+            return;
+        }
+        if (m_state != Open && f.opcode < 8)
+            continue;  // Closing: drain control frames, never deliver application data
 
         switch (f.opcode) {
         case WS_PING:
@@ -192,13 +238,32 @@ void DirectSocket::processFrames()
             if (payload.size() >= 2) {
                 code = ((unsigned char)payload.at(0) << 8) | (unsigned char)payload.at(1);
                 reason = QString::fromUtf8(payload.mid(2));
+            } else if (payload.size() == 1) {
+                finish(1002, QLatin1String("bad close frame"));
+                return;
             }
-            if (m_state == Open)
-                sendFrame(WS_CLOSE, payload.left(2));
-            finish(code, reason);
+            m_closeReceived = true;
+            m_peerCode = code;
+            m_peerReason = reason;
+            if (m_state == Open) {
+                // Reply, then let the TLS socket drain the queued frame before it closes.
+                if (!sendFrame(WS_CLOSE, payload.left(2)))
+                    return;
+                m_state = Closing;
+                emit connectedChanged();
+                m_closeTimer.start();
+                if (m_socket)
+                    m_socket->disconnectFromHost();
+            } else {
+                finish(code, reason);
+            }
             return;
         }
         case WS_CONT:
+            if (m_fragmentOpcode == 0) {
+                finish(1002, QLatin1String("unexpected continuation frame"));
+                return;
+            }
             m_fragment += payload;
             if (m_fragment.size() > MAX_MESSAGE) {
                 finish(1009, QLatin1String("message too big"));
@@ -207,10 +272,15 @@ void DirectSocket::processFrames()
             if (f.fin) {
                 deliver(m_fragment);
                 m_fragment.clear();
+                m_fragmentOpcode = 0;
             }
             break;
         case WS_TEXT:
         case WS_BINARY:
+            if (m_fragmentOpcode != 0) {
+                finish(1002, QLatin1String("new message before the final fragment"));
+                return;
+            }
             if (f.fin) {
                 deliver(payload);
             } else {
@@ -222,7 +292,7 @@ void DirectSocket::processFrames()
             finish(1002, QLatin1String("unknown opcode"));
             return;
         }
-        if (m_state != Open)
+        if (m_state != Open && m_state != Closing)
             return;
     }
 }
@@ -233,6 +303,10 @@ void DirectSocket::deliver(const QByteArray &payload)
     if (m_zlib) {
         // zlib-stream: one long deflate stream; each gateway message ends with a sync
         // flush (00 00 FF FF). Buffer until we see it, then inflate what we have.
+        if (m_zpending.size() + payload.size() > MAX_MESSAGE) {
+            finish(1009, QLatin1String("message too big"));
+            return;
+        }
         m_zpending += payload;
         if (m_zpending.size() < 4 || !m_zpending.endsWith(QByteArray("\x00\x00\xff\xff", 4)))
             return;
@@ -279,11 +353,15 @@ void DirectSocket::send(const QString &text)
     sendFrame(WS_TEXT, text.toUtf8());
 }
 
-void DirectSocket::sendFrame(int opcode, const QByteArray &payload)
+bool DirectSocket::sendFrame(int opcode, const QByteArray &payload)
 {
     if (!m_socket)
-        return;
-    const QByteArray maskBytes = Native::randomBytes(4);
+        return false;
+    QByteArray maskBytes;
+    if (!Native::secureRandomBytes(4, &maskBytes)) {
+        finish(-1, QLatin1String("no secure randomness for the frame mask"));
+        return false;
+    }
     unsigned char mask[4];
     std::memcpy(mask, maskBytes.constData(), 4);
     unsigned char header[14];
@@ -293,6 +371,7 @@ void DirectSocket::sendFrame(int opcode, const QByteArray &payload)
     ws_apply_mask((unsigned char *)body.data(), body.size(), mask, 0);
     frame += body;
     m_socket->write(frame);
+    return true;
 }
 
 void DirectSocket::close(int code)
@@ -301,8 +380,10 @@ void DirectSocket::close(int code)
         QByteArray p;
         p.append((char)((code >> 8) & 0xff));
         p.append((char)(code & 0xff));
-        sendFrame(WS_CLOSE, p);
+        if (!sendFrame(WS_CLOSE, p))
+            return;
         m_state = Closing;
+        emit connectedChanged();
         // The server answers with its own close and hangs up; don't wait forever.
         m_closeTimer.start();
     } else if (m_state == Connecting || m_state == Handshake) {
@@ -325,7 +406,12 @@ void DirectSocket::onError(QAbstractSocket::SocketError)
 
 void DirectSocket::onDisconnected()
 {
-    finish(m_state == Closing ? 1000 : -1,
+    if (m_closeReceived) {
+        finish(m_peerCode, m_peerReason);
+        return;
+    }
+    // No Close frame from the peer: an abrupt drop, even if we had started closing.
+    finish(m_state == Closing ? 1006 : -1,
            m_lastError.isEmpty() ? QLatin1String("disconnected") : m_lastError);
 }
 
@@ -339,7 +425,7 @@ void DirectSocket::finish(int code, const QString &reason)
 {
     if (m_state == Done || m_state == Idle)
         return;
-    const bool wasOpen = m_state == Open || m_state == Closing;
+    const bool wasConnected = m_state == Open;
     m_state = Done;
     m_handshakeTimer.stop();
     m_closeTimer.stop();
@@ -350,7 +436,7 @@ void DirectSocket::finish(int code, const QString &reason)
         m_socket = 0;
     }
     resetInflate();
-    if (wasOpen)
+    if (wasConnected)
         emit connectedChanged();
     emit closed(code, reason);
 }

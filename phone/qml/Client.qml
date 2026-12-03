@@ -110,6 +110,8 @@ Item {
         if (m === mode) return;
         if (directLoader.item) directLoader.item.shutdown();
         pollGen++;
+        connGen++;
+        outboxGen++;
         if (S.pollXhr) {
             try { S.pollXhr.abort(); } catch (e) {}
             S.pollXhr = null;
@@ -212,14 +214,18 @@ Item {
         url = U.trim(url);
         if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
+        var previous = relayUrl;
         native.setRelayUrl(url);        // its certificate is remembered on this first contact
         request("GET", "/health", null, function (status, d) {
-            if (status === 0) cb(false, "Can't reach " + url + ". Same WLAN? Is the relay running?");
-            else if (!d || d.app !== "symrelay") cb(false, "Something answered, but it isn't the relay.");
-            else if (!d.authed) cb(false, "Wrong relay key.");
-            else if (d.me && !d.me.id) cb(true, "Connected. Next: sign in to Discord.");
-            else if (!d.ready) cb(true, "Connected. The relay is still logging in to Discord.");
-            else cb(true, "Connected as " + d.me.name + ".");
+            var ok = false, msg;
+            if (status === 0) msg = "Can't reach " + url + ". Same WLAN? Is the relay running?";
+            else if (!d || d.app !== "symrelay") msg = "Something answered, but it isn't the relay.";
+            else if (!d.authed) msg = "Wrong relay key.";
+            else if (d.me && !d.me.id) { ok = true; msg = "Connected. Next: sign in to Discord."; }
+            else if (!d.ready) { ok = true; msg = "Connected. The relay is still logging in to Discord."; }
+            else { ok = true; msg = "Connected as " + d.me.name + "."; }
+            if (!ok) native.setRelayUrl(previous);   // don't leave the pin on an untested host
+            cb(ok, msg);
         }, 8000, url, key);
     }
 
@@ -257,7 +263,9 @@ Item {
     }
 
     function bootstrap(done) {
+        var gen = connGen;      // a mode change invalidates this reply
         request("GET", "/bootstrap", null, function (status, d) {
+            if (gen !== connGen) return;
             if (status === 200 && d) {
                 applyBootstrap(d);
                 setOnline();
@@ -367,6 +375,8 @@ Item {
     // Connection state + long-poll
     // ======================================================================
     property int pollGen: 0
+    property int connGen: 0              // bumped by setMode: old mode's replies are dead
+    property int outboxGen: 0            // bumped by setMode: old sends must not retry
     property int backoffStep: 0
 
     function setOnline() {
@@ -778,10 +788,12 @@ Item {
     }
 
     function deliver(entry) {
+        var gen = outboxGen;
         setSendState(entry.nonce, "sending", "");
         var body = { channel: entry.channel, content: entry.content, nonce: entry.nonce };
         if (entry.replyTo) body.reply_to = entry.replyTo;
         request("POST", "/messages", body, function (status, d) {
+            if (gen !== client.outboxGen) return;    // the mode changed: this send is gone
             if (status === 200 && d && d.message) {
                 if (entry.channel === client.currentChannel) client.appendMessages([d.message]);
                 client.dropFromOutbox(entry.nonce);
@@ -791,7 +803,12 @@ Item {
                 client.rateNote = "Slow down: sending again in " + Math.ceil(wait) + " s";
                 client.setSendState(entry.nonce, "waiting", "Rate limited, retrying…");
                 var t = timerComponent.createObject(client, { interval: Math.ceil(wait * 1000) + 100 });
-                t.triggered.connect(function () { t.destroy(); client.rateNote = ""; client.deliver(entry); });
+                t.triggered.connect(function () {
+                    t.destroy();
+                    if (gen !== client.outboxGen) return;
+                    client.rateNote = "";
+                    client.deliver(entry);
+                });
                 t.start();
             } else if (status === 0) {
                 // Unknown fate. Retrying with the same nonce is safe: the relay de-duplicates.

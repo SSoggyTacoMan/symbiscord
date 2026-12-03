@@ -1,7 +1,7 @@
 # Direct mode: the N8 talks to Discord itself
 
 Status: **built, not yet run on an N8.** The `.sis` builds in CI; the core is tested on the
-Mac (`node --test phone/tests/`, 31 tests, including byte-for-byte render parity with the
+Mac (`node --test phone/tests/`, 35 tests, including byte-for-byte render parity with the
 relay). Phase 0 (a TLS probe) was skipped at the owner's call: Reborn's TLS 1.2 patch for
 Qt apps is known to work on their phone.
 
