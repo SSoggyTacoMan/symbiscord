@@ -44,6 +44,11 @@ async def run(cfg: Config) -> None:
     else:
         from .account import LoggedOut
 
+        if len(cfg.relay_key) < 16:
+            # The relay acts as your Discord account: no key = anyone who finds it is you.
+            sys.exit("RELAY_KEY must be set to 16+ characters in .env "
+                     "(python3 -c \"import secrets; print(secrets.token_urlsafe(24))\").")
+
         backend = LoggedOut()
         store = Store(cfg.db_path)
     relay = Relay(cfg, store, backend)

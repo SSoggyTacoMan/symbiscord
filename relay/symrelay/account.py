@@ -102,10 +102,17 @@ class Account:
         log.info("signed out; token file removed")
 
     def bridge_failed(self, reason: str) -> None:
-        """Discord rejected the token (changed password, logged out everywhere, ban)."""
-        log.warning("Discord session ended (%s); signing out", reason)
+        """Discord rejected the token at login (changed password, logged out everywhere,
+        ban). Move the token aside rather than deleting it, so nothing is destroyed on
+        a misjudged failure, but it isn't retried on every restart either."""
+        log.warning("Discord session ended (%s); signed out, token moved to %s.rejected",
+                    reason, self.token_file.name)
         import asyncio
 
+        try:
+            os.replace(self.token_file, str(self.token_file) + ".rejected")
+        except FileNotFoundError:
+            pass
         asyncio.get_running_loop().create_task(self.sign_out())
 
     def status(self) -> dict:

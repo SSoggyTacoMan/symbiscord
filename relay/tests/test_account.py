@@ -179,6 +179,26 @@ async def test_sign_in_stores_token_privately_then_sign_out_forgets(signed_out, 
     assert (await r.json())["signed_in"] is False and not path.exists()
 
 
+async def test_state_changes_need_the_header_not_the_query(signed_out):
+    client, relay, acc, made = signed_out
+    await acc.sign_in(TOKEN)
+    r = await client.post("/logout?key=" + KEY, json={"confirm": "yes"})
+    assert r.status == 401 and acc.signed_in
+    assert (await client.get("/login?key=" + KEY)).status == 200  # GETs may (QML Image)
+
+
+async def test_rejected_token_is_moved_aside_not_destroyed(signed_out, tmp_path):
+    client, relay, acc, made = signed_out
+    await acc.sign_in(TOKEN)
+    acc.bridge_failed("Discord rejected the token")
+    for _ in range(50):
+        if not acc.signed_in:
+            break
+        await asyncio.sleep(0.01)
+    assert not acc.signed_in and not (tmp_path / "account.token").exists()
+    assert read_token(tmp_path / "account.token.rejected") == TOKEN
+
+
 async def test_qr_start_refused_when_signed_in(signed_out):
     client, relay, acc, made = signed_out
     await acc.sign_in(TOKEN)

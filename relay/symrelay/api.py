@@ -94,7 +94,11 @@ async def middleware(request: web.Request, handler):
     relay = request.app[RELAY]
     key = relay.config.relay_key
     if key and request.path not in OPEN_PATHS:
-        given = request.headers.get("X-Relay-Key") or request.query.get("key") or ""
+        given = request.headers.get("X-Relay-Key") or ""
+        if not given and request.method in ("GET", "HEAD"):
+            # ?key= exists only because QML Image can't send headers. Never for POSTs:
+            # anything that changes state must carry the header.
+            given = request.query.get("key") or ""
         if not hmac.compare_digest(given.encode(), key.encode()):
             return err(401, "bad_key", "missing or wrong X-Relay-Key")
     try:

@@ -53,7 +53,7 @@ class Bridge:
         if not isinstance(ch, TEXTUAL) or not self._guild_ok(ch.guild):
             return False
         if ch.guild.me is None:
-            return True
+            return False  # can't check permissions yet: don't guess "readable"
         perms = ch.permissions_for(ch.guild.me)
         return perms.view_channel and perms.read_message_history
 
