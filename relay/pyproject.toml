@@ -1,10 +1,13 @@
 [project]
 name = "symrelay"
 version = "1.0.0"
-description = "Discord relay for Symbian phones (bot token, plain HTTP + JSON on the LAN)"
+description = "Discord relay for Symbian phones (signs in as your own account; plain HTTP + JSON)"
 requires-python = ">=3.10"
 dependencies = [
-    "discord.py>=2.4",
+    # discord.py-self installs the `discord` package: it replaces discord.py, never both.
+    "discord.py-self>=2.1,<3",
+    "cryptography>=42",   # QR sign-in (RSA-OAEP)
+    "qrcode>=7.4",
     "aiohttp>=3.9",
     "pillow>=10.1",
     "emoji>=2.8",

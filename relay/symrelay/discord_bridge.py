@@ -1,7 +1,11 @@
-"""Discord gateway bridge (discord.py 2.x), running as a regular *bot* account.
+"""Discord gateway bridge, signed in as YOUR OWN Discord account (discord.py-self).
 
-Never a user token: self-bots violate Discord's Terms of Service. A bot token
-is official API usage. Required in the Developer Portal: Message Content intent.
+This is what Discord calls a self-bot and its Terms forbid: the account can be
+terminated. The owner chose that knowingly (see the README's risk section). The
+bridge behaves like a quiet client: it reads, sends what you type, marks read, and
+never automates anything on its own.
+
+DMs and group DMs appear to the phone as one pseudo-server, DM_GUILD ("0").
 """
 
 from __future__ import annotations
@@ -17,6 +21,9 @@ from .render import Resolvers, avatar_path, media_path, snippet, to_html, to_tex
 log = logging.getLogger("symrelay.discord")
 
 TEXTUAL = (discord.TextChannel,)  # includes announcement/news channels
+PRIVATE = (discord.DMChannel, discord.GroupChannel)
+DM_GUILD = 0
+DM_LIMIT = 40  # most recent DM conversations shown on the phone
 
 
 def _color(member) -> str | None:
@@ -26,14 +33,14 @@ def _color(member) -> str | None:
 
 class Bridge:
     def __init__(self, token: str, guild_allowlist: set[int] | None = None):
-        intents = discord.Intents.default()
-        intents.message_content = True  # privileged: enable it in the Developer Portal
-        intents.typing = True
-        self.client = discord.Client(intents=intents, max_messages=2000, chunk_guilds_at_startup=False)
+        # User accounts have no intents; member lists are left unrequested (lighter, and
+        # less unusual than a client that downloads every member of every server).
+        self.client = discord.Client(max_messages=2000, chunk_guilds_at_startup=False)
         self.token = token
         self.allow = guild_allowlist or set()
         self.relay: Relay | None = None
         self.ready = False
+        self.on_fatal = None  # set by account.Account: called if Discord rejects the token
         self._wire()
 
     # ------------------------------------------------------------------ plumbing
@@ -41,8 +48,12 @@ class Bridge:
         return guild is not None and (not self.allow or guild.id in self.allow)
 
     def _readable(self, ch) -> bool:
+        if isinstance(ch, PRIVATE):
+            return True
         if not isinstance(ch, TEXTUAL) or not self._guild_ok(ch.guild):
             return False
+        if ch.guild.me is None:
+            return True
         perms = ch.permissions_for(ch.guild.me)
         return perms.view_channel and perms.read_message_history
 
@@ -51,7 +62,8 @@ class Bridge:
 
         @c.event
         async def on_ready():
-            log.info("logged in as %s (%s) in %d guilds", c.user, c.user.id, len(c.guilds))
+            log.info("signed in as %s (%s), %d servers", c.user, c.user.id, len(c.guilds))
+            self.relay.account_seen(str(c.user.id))
             self.ready = True
             self.relay.set_ready(True)
             self.relay.tree_changed()
@@ -87,11 +99,17 @@ class Bridge:
                 name = getattr(user, "display_name", None) or getattr(user, "name", "someone")
                 self.relay.ingest_typing(channel.id, user.id, name)
 
+        @c.event
+        async def on_raw_message_ack(p):
+            # You read this channel on another device: clear it here too.
+            self.relay.read_elsewhere(p.channel_id, p.message_id)
+
         async def tree(*_a):
             self.relay.tree_changed()
 
         for ev in ("on_guild_join", "on_guild_remove", "on_guild_channel_create",
-                   "on_guild_channel_delete", "on_guild_channel_update", "on_guild_update"):
+                   "on_guild_channel_delete", "on_guild_channel_update", "on_guild_update",
+                   "on_private_channel_create", "on_private_channel_delete"):
             c.event(_named(tree, ev))
 
     async def start(self, relay: Relay) -> None:
@@ -101,8 +119,12 @@ class Bridge:
         self._task = asyncio.create_task(self.client.start(self.token))
 
         def done(t):
-            if not t.cancelled() and t.exception():
-                log.error("Discord client stopped: %r", t.exception())
+            if t.cancelled() or not t.exception():
+                return
+            e = t.exception()
+            log.error("Discord client stopped: %r", e)
+            if isinstance(e, discord.LoginFailure) and self.on_fatal:
+                self.on_fatal("Discord rejected the token")
 
         self._task.add_done_callback(done)
 
@@ -168,6 +190,7 @@ class Bridge:
             }
 
         mine = self.client.user is not None and m.author.id == self.client.user.id
+        dm = guild is None
         author = m.author
         av = author.display_avatar.replace(size=64, static_format="png").url if author.display_avatar else None
         highlight = self.relay.is_highlight(HighlightInput(
@@ -178,12 +201,12 @@ class Bridge:
             mentions_everyone=m.mention_everyone,
             reply_to_mine=self.relay.replies_to_mine(ref_id),
             is_mine=mine,
-        ), guild.id if guild else None)
+        ), guild.id if guild else None) or (dm and not mine)  # a DM to you always counts
 
         return {
             "id": str(m.id),
             "channel": str(m.channel.id),
-            "guild": str(guild.id) if guild else None,
+            "guild": str(guild.id) if guild else str(DM_GUILD),
             "author": {
                 "id": str(author.id),
                 "name": author.display_name,
@@ -210,10 +233,12 @@ class Bridge:
         if u is None:
             return {"id": None, "name": "(connecting)", "avatar": None}
         av = u.display_avatar.replace(size=64, static_format="png").url
-        return {"id": str(u.id), "name": u.name, "avatar": media_path(av, 40, circle=True)}
+        return {"id": str(u.id), "name": u.display_name, "avatar": media_path(av, 40, circle=True)}
 
     def guilds(self) -> list[dict]:
         out = []
+        if self.client.private_channels:
+            out.append({"id": str(DM_GUILD), "name": "Direct Messages", "icon": avatar_path("@", 48)})
         for g in sorted(self.client.guilds, key=lambda g: g.name.lower()):
             if not self._guild_ok(g):
                 continue
@@ -225,18 +250,48 @@ class Bridge:
             })
         return out
 
-    def _chan(self, ch: discord.TextChannel) -> dict:
+    @staticmethod
+    def _acked(ch) -> int | None:
+        try:
+            return ch.read_state.last_acked_id or None
+        except Exception:
+            return None
+
+    def _chan(self, ch) -> dict:
+        if isinstance(ch, PRIVATE):
+            if isinstance(ch, discord.DMChannel):
+                r = ch.recipient
+                name, kind = (r.display_name if r else "Unknown user"), "dm"
+            else:
+                name = ch.name or ", ".join(u.display_name for u in ch.recipients) or "Group"
+                kind = "group"
+            return {
+                "id": str(ch.id),
+                "name": name,
+                "kind": kind,
+                "category": None,
+                "position": -(ch.last_message_id or 0),  # most recent conversation first
+                "topic": "",
+                "guild": str(DM_GUILD),
+                "last_message_id": ch.last_message_id,
+                "acked_id": self._acked(ch),
+            }
         return {
             "id": str(ch.id),
             "name": ch.name,
+            "kind": "text",
             "category": ch.category.name if ch.category else None,
             "position": (ch.category.position if ch.category else -1) * 10000 + ch.position,
             "topic": snippet(ch.topic or "", 120),
             "guild": str(ch.guild.id),
             "last_message_id": ch.last_message_id,
+            "acked_id": self._acked(ch),
         }
 
     def channels(self, guild_id: int) -> list[dict]:
+        if guild_id == DM_GUILD:
+            chans = sorted((self._chan(ch) for ch in self.client.private_channels), key=lambda c: c["position"])
+            return chans[:DM_LIMIT]
         g = self.client.get_guild(guild_id)
         if not self._guild_ok(g):
             return []
@@ -269,7 +324,7 @@ class Bridge:
         try:
             msgs = [m async for m in ch.history(**kwargs)]
         except discord.Forbidden:
-            raise BackendError(403, "forbidden", "bot cannot read this channel's history")
+            raise BackendError(403, "forbidden", "you can't read this channel's history")
         msgs.sort(key=lambda m: m.id)
         return [self.render(m) for m in msgs]
 
@@ -288,10 +343,15 @@ class Bridge:
                 allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False),
             )
         except discord.Forbidden:
-            raise BackendError(403, "forbidden", "bot lacks Send Messages in this channel")
+            raise BackendError(403, "forbidden", "you can't send messages here")
         except discord.HTTPException as e:
             raise BackendError(502, "discord_error", str(e.text or e)[:200])
         return self.render(m)
+
+    async def ack(self, channel_id: int, message_id: int) -> None:
+        ch = self.client.get_channel(channel_id)
+        if ch is not None and self._readable(ch):
+            await ch.read_state.ack(message_id)
 
     async def typing(self, channel_id: int) -> None:
         ch = self._channel(channel_id)

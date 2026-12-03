@@ -68,6 +68,22 @@ class Relay:
         self._synced: set[int] = set()       # channels whose latest page we fetched this run
         self._floor: dict[int, int] = {}     # oldest id from which the cache is gap-free
         self._sends: dict[str, tuple[float, asyncio.Future]] = {}
+        self.account = None                  # account.Account, when sign-in is managed
+
+    def reset_session(self) -> None:
+        """The backend was swapped (sign-in/out): nothing fetched so far is trustworthy."""
+        self._synced.clear()
+        self._floor.clear()
+        self._sends.clear()
+
+    def account_seen(self, user_id: str) -> None:
+        """Called once the backend knows who it is. A different account than the one this
+        cache belongs to (token replaced on the server) wipes the cache first."""
+        if self.store.kv_get("account_id") not in (None, user_id):
+            log.info("a different account signed in; clearing the message cache")
+            self.store.reset()
+            self.reset_session()
+        self.store.kv_set("account_id", user_id)
 
     # ------------------------------------------------------------------ highlight
     def is_highlight(self, inp: HighlightInput, guild_id: int | None) -> bool:
@@ -129,8 +145,12 @@ class Relay:
         self.hub.publish("tree")
 
     # ------------------------------------------------------------------ unread
-    def unread_state(self, channel_id: int, last_message_id: int | None) -> dict:
+    def unread_state(self, channel_id: int, last_message_id: int | None, acked_id: int | None = None) -> dict:
         last_read = self.store.last_read(channel_id)
+        if acked_id and (last_read is None or acked_id > last_read):
+            # Read on another device (Discord's read state is ahead of ours): follow it.
+            self.store.set_last_read(channel_id, acked_id)
+            last_read = acked_id
         if last_read is None:
             # First time we see this channel: everything before now counts as read.
             start = max(last_message_id or 0, self.store.newest_id(channel_id))
@@ -142,7 +162,7 @@ class Relay:
 
     def _publish_unread(self, channel_id: int, ping: dict | None = None) -> None:
         info = self.backend.channel_info(channel_id) or {}
-        state = self.unread_state(channel_id, info.get("last_message_id"))
+        state = self.unread_state(channel_id, info.get("last_message_id"), info.get("acked_id"))
         fields = {"channel": str(channel_id), "guild": info.get("guild"), **state}
         if ping:
             fields["ping"] = {
@@ -158,9 +178,22 @@ class Relay:
             info = self.backend.channel_info(channel_id) or {}
             message_id = max(info.get("last_message_id") or 0, self.store.newest_id(channel_id))
         self.store.set_last_read(channel_id, message_id)
+        ack = getattr(self.backend, "ack", None)
+        if ack and message_id:
+            # Tell Discord too, so your other devices stop showing it as unread.
+            task = asyncio.get_running_loop().create_task(ack(channel_id, message_id))
+            task.add_done_callback(lambda t: t.cancelled() or (t.exception() and log.warning(
+                "ack failed: %r", t.exception())))
         self._publish_unread(channel_id)
         info = self.backend.channel_info(channel_id) or {}
-        return self.unread_state(channel_id, info.get("last_message_id"))
+        return self.unread_state(channel_id, info.get("last_message_id"), info.get("acked_id"))
+
+    def read_elsewhere(self, channel_id: int, message_id: int) -> None:
+        """Discord says you read up to message_id on some device."""
+        last = self.store.last_read(channel_id)
+        if last is None or message_id > last:
+            self.store.set_last_read(channel_id, message_id)
+            self._publish_unread(channel_id)
 
     # ------------------------------------------------------------------ queries (pull)
     def guild_list(self) -> list[dict]:
@@ -169,7 +202,7 @@ class Relay:
             unread = mentions = 0
             has = False
             for c in self.backend.channels(int(g["id"])):
-                st = self.unread_state(int(c["id"]), c.get("last_message_id"))
+                st = self.unread_state(int(c["id"]), c.get("last_message_id"), c.get("acked_id"))
                 unread += st["unread"]
                 mentions += st["mentions"]
                 has = has or st["has_unread"]
@@ -179,8 +212,8 @@ class Relay:
     def channel_list(self, guild_id: int) -> list[dict]:
         out = []
         for c in self.backend.channels(guild_id):
-            st = self.unread_state(int(c["id"]), c.get("last_message_id"))
-            c = {k: v for k, v in c.items() if k != "last_message_id"}
+            st = self.unread_state(int(c["id"]), c.get("last_message_id"), c.get("acked_id"))
+            c = {k: v for k, v in c.items() if k not in ("last_message_id", "acked_id")}
             out.append({**c, **st})
         return out
 
@@ -192,6 +225,7 @@ class Relay:
             "epoch": self.hub.epoch,
             "seq": self.hub.seq,
             "ready": self.backend.ready,
+            "signed_in": self.account is None or self.account.signed_in,
             "me": self.backend.me(),
             "guilds": guilds,
         }

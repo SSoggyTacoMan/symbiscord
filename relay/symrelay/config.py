@@ -37,7 +37,8 @@ def _ids(name: str) -> set[int]:
 
 @dataclass
 class Config:
-    discord_token: str = ""
+    discord_token: str = ""          # optional; the token file (QR / --set-token) is preferred
+    token_file: Path = Path("account.token")
     relay_key: str = ""
     host: str = "0.0.0.0"
     port: int = 8080
@@ -46,7 +47,7 @@ class Config:
     # Highlight rules (see highlight.py)
     highlight_user_ids: set[int] = field(default_factory=set)
     highlight_words: list[str] = field(default_factory=list)
-    # Optional: only expose these guilds to the phone (empty = all the bot is in)
+    # Optional: only expose these servers to the phone (empty = all of yours)
     guild_allowlist: set[int] = field(default_factory=set)
     # Send limiter: burst of N, refilling one token every `send_interval` seconds
     send_burst: int = 4
@@ -60,6 +61,7 @@ class Config:
         e = os.environ.get
         return cls(
             discord_token=e("DISCORD_TOKEN", ""),
+            token_file=Path(e("RELAY_TOKEN_FILE", "account.token")),
             relay_key=e("RELAY_KEY", ""),
             host=e("RELAY_HOST", "0.0.0.0"),
             port=int(e("RELAY_PORT", "8080")),

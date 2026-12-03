@@ -227,6 +227,44 @@ async def avatar(request: web.Request) -> web.Response:
     return _image(await request.app[MEDIA].avatar(name, clamp_size(request.query.get("s"), 40)))
 
 
+# ---------------------------------------------------------------------- sign-in
+# The token itself never crosses this API, in either direction: QR sign-in happens
+# between the relay and Discord, and the token fallback is a prompt on the server.
+def _account(request: web.Request):
+    acc = request.app[RELAY].account
+    if acc is None:
+        raise web.HTTPNotFound(text='{"error":"no_sign_in","detail":"demo mode"}', content_type="application/json")
+    return acc
+
+
+async def login_status(request: web.Request) -> web.Response:
+    return jresp(_account(request).status())
+
+
+async def login_qr_start(request: web.Request) -> web.Response:
+    acc = _account(request)
+    if acc.signed_in:
+        return err(409, "already_signed_in")
+    acc.qr.start()
+    return jresp(acc.status())
+
+
+async def login_qr_png(request: web.Request) -> web.Response:
+    png = _account(request).qr.png()
+    if not png:
+        return err(404, "no_qr")
+    return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+async def logout(request: web.Request) -> web.Response:
+    data = await _body(request)
+    if data.get("confirm") != "yes":
+        return err(400, "confirm_required", 'send {"confirm":"yes"}')
+    acc = _account(request)
+    await acc.sign_out()
+    return jresp(acc.status())
+
+
 def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     app = web.Application(middlewares=[middleware], client_max_size=64 * 1024)
     app[RELAY] = relay
@@ -243,6 +281,10 @@ def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     r.add_get("/events", events)
     r.add_get("/media", media)
     r.add_get("/avatar", avatar)
+    r.add_get("/login", login_status)
+    r.add_post("/login/qr", login_qr_start)
+    r.add_get("/login/qr.png", login_qr_png)
+    r.add_post("/logout", logout)
 
     async def on_cleanup(app: web.Application) -> None:
         await app[MEDIA].close()

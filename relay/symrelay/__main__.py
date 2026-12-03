@@ -1,9 +1,10 @@
-"""Entry point: python -m symrelay [--demo] [--port N] [--env PATH]"""
+"""Entry point: python -m symrelay [--demo] [--port N] [--env PATH] [--set-token | --sign-out]"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import logging
 import socket
 import sys
@@ -34,27 +35,33 @@ def lan_ip() -> str:
 
 
 async def run(cfg: Config) -> None:
+    account = None
     if cfg.demo:
         from .demo import DemoBackend
 
         backend = DemoBackend()
         store = Store(":memory:")
     else:
-        if not cfg.discord_token:
-            sys.exit("DISCORD_TOKEN is not set. Put it in relay/.env (see .env.example) or run with --demo.")
+        from .account import LoggedOut
+
+        backend = LoggedOut()
+        store = Store(cfg.db_path)
+    relay = Relay(cfg, store, backend)
+    if not cfg.demo:
+        from .account import Account
         from .discord_bridge import Bridge
 
-        backend = Bridge(cfg.discord_token, cfg.guild_allowlist)
-        store = Store(cfg.db_path)
-
-    relay = Relay(cfg, store, backend)
+        account = relay.account = Account(relay, cfg.token_file, lambda t: Bridge(t, cfg.guild_allowlist))
     media = MediaCache(cfg.media_cache)
     app = make_app(relay, media)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     site = web.TCPSite(runner, cfg.host, cfg.port)
     await site.start()
-    await backend.start(relay)
+    if account:
+        await account.start(cfg.discord_token)
+    else:
+        await backend.start(relay)
 
     log.info("symrelay %s%s listening on %s:%d", __version__, " (DEMO)" if cfg.demo else "", cfg.host, cfg.port)
     log.info("phone setup: relay address http://%s:%d  key: %s", lan_ip(), cfg.port,
@@ -62,7 +69,7 @@ async def run(cfg: Config) -> None:
     try:
         await asyncio.Event().wait()
     finally:
-        await backend.stop()
+        await relay.backend.stop()
         await runner.cleanup()
         store.close()
 
@@ -72,6 +79,9 @@ def main() -> None:
     ap.add_argument("--demo", action="store_true", help="fake Discord with chatty test users; no token needed")
     ap.add_argument("--port", type=int, help="override RELAY_PORT")
     ap.add_argument("--env", type=Path, default=Path(".env"), help="env file to load (default .env)")
+    ap.add_argument("--set-token", action="store_true",
+                    help="paste your Discord token at a hidden prompt (fallback when QR sign-in fails)")
+    ap.add_argument("--sign-out", action="store_true", help="delete the stored token")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
@@ -84,6 +94,19 @@ def main() -> None:
 
     cfg = Config.from_env(args.env)
     cfg.demo = args.demo
+    if args.set_token or args.sign_out:
+        from .account import forget_token, looks_like_token, write_token
+
+        if args.sign_out:
+            forget_token(cfg.token_file)
+            print("Token removed from", cfg.token_file, "- restart the relay.")
+            return
+        token = getpass.getpass("Discord token (input hidden): ").strip()
+        if not looks_like_token(token):
+            sys.exit("That doesn't look like a Discord token; nothing saved.")
+        write_token(cfg.token_file, token)
+        print("Saved to", cfg.token_file, "(owner-only). Restart the relay: sudo systemctl restart symbiscord")
+        return
     if args.port:
         cfg.port = args.port
     try:

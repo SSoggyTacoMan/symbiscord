@@ -50,7 +50,7 @@ async def test_bootstrap_shape_and_string_ids(env):
     client, *_ = env
     body = await (await client.get("/bootstrap", headers=H)).json()
     assert body["epoch"] and isinstance(body["seq"], int)
-    g = body["guilds"][0]
+    g = next(g for g in body["guilds"] if g["id"] != "0")  # "0" = DMs
     assert isinstance(g["id"], str) and g["channels"]
     ch = g["channels"][0]
     assert {"id", "name", "unread", "mentions", "has_unread"} <= ch.keys()

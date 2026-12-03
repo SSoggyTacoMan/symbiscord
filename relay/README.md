@@ -1,8 +1,9 @@
 # symrelay: the Discord relay
 
-Runs on any always-on machine on your home network (laptop, Raspberry Pi, NAS). It holds the
-Discord connection (TLS 1.3 + WebSocket gateway, which the phone can't do) as an official **bot**,
-caches messages in SQLite and serves plain HTTP + JSON to the phone. Protocol: [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
+Runs on any always-on machine (a VPS, a Raspberry Pi, a NAS). It holds the Discord connection
+(TLS 1.3 + WebSocket gateway, which the phone can't do) **signed in as your own account**, caches
+messages in SQLite and serves plain HTTP + JSON to the phone. Read the ban-risk section in the
+[top-level README](../README.md#ban-risk-and-terms-of-service-read-this) first. Protocol: [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md).
 
 ## 1. Try it without Discord (demo mode)
 
@@ -12,31 +13,31 @@ uv venv && uv pip install -e .        # or: python3 -m venv .venv && .venv/bin/p
 .venv/bin/python -m symrelay --demo
 ```
 
-You get two fake servers with chatty fake users who type, @mention you and react to what you send.
+You get two fake servers and two DMs with chatty fake users who type, @mention you and react to what you send.
 Send `/fail` to see the failed-send state. The startup log prints the address for the phone.
 
-## 2. Create the bot (one time, ~5 minutes)
+## 2. Sign in (one time)
 
-1. Go to <https://discord.com/developers/applications> → **New Application** → name it.
-2. **Bot** tab → **Reset Token** → copy it into `.env` as `DISCORD_TOKEN`. Treat it like a password.
-3. Same tab, **Privileged Gateway Intents** → enable **Message Content Intent** → Save.
-   (Without it, messages arrive with empty text. Presence and Server Members intents are not needed.)
-4. Optional but recommended: turn **Public Bot** off so only you can invite it.
-5. Invite it to your servers. Replace `APP_ID` with the Application ID from **General Information**:
+Start the relay (step 3), open Symbiscord on the N8 and enter the relay address + key. The app shows
+a **QR code**. On your other phone: Discord app → your avatar → **Settings** → **Scan QR Code**, scan,
+and tap **Log in**. The relay receives your token straight from Discord and saves it to
+`RELAY_TOKEN_FILE` (default `account.token`, owner-only permissions). The token never reaches the N8.
 
-   ```
-   https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot&permissions=68608
-   ```
+No second phone, or Discord demands a captcha? Paste the token on the server instead (hidden prompt,
+nothing in your shell history), then restart the relay:
 
-   `68608` = View Channels + Send Messages + Read Message History. That is all it needs.
-   (You can only add bots to servers where you have *Manage Server*. On other servers, ask an admin.)
+```bash
+.venv/bin/python -m symrelay --set-token
+sudo systemctl restart symbiscord
+```
+
+Sign out from the app (Options → Sign out of Discord) or with `--sign-out`; both delete the token file.
 
 ## 3. Configure and run
 
 ```bash
 cp .env.example .env
-# fill in DISCORD_TOKEN, RELAY_KEY (python3 -c "import secrets; print(secrets.token_urlsafe(12))"),
-# and HIGHLIGHT_USER_IDS = your personal account ID so pings to *you* light up the phone
+# fill in RELAY_KEY (python3 -c "import secrets; print(secrets.token_urlsafe(24))")
 .venv/bin/python -m symrelay
 ```
 
@@ -65,8 +66,11 @@ Then run `sudo systemctl enable --now symrelay`. Give the machine a fixed LAN IP
 
 ## Security notes
 
-- Keep it on your LAN. It speaks plain HTTP because the phone can't do modern TLS. Don't port-forward it to the internet. If you want it reachable away from home, put it behind a VPN instead.
-- Set `RELAY_KEY`. Anyone on the WLAN who knows the address could otherwise read and send as your bot.
+- **The relay can act as you.** Its token file is your whole Discord account: keep the server's
+  login locked down, and back up nothing that contains `account.token`.
+- **Never expose the relay's own port.** Bind it to `127.0.0.1` and put a TLS front end before it
+  (the N8 can do TLS 1.0; the app pins the relay's certificate on first use).
+- Set a long `RELAY_KEY`. Anyone who knows it can read and send as you.
 - `/media` only proxies Discord CDN hosts, so it can't be abused as an open proxy into your network.
 - Phone sends can never ping `@everyone`/`@here`/roles.
 
@@ -77,7 +81,9 @@ Then run `sudo systemctl enable --now symrelay`. Give the machine a fixed LAN IP
 | `symrelay/core.py` | The brain: cache, unread markers, send limiter + nonce de-dup |
 | `symrelay/hub.py` | Numbered event log the phone long-polls |
 | `symrelay/api.py` | HTTP routes, auth, error mapping |
-| `symrelay/discord_bridge.py` | discord.py client → relay |
+| `symrelay/discord_bridge.py` | discord.py-self client (your account, DMs, read state) → relay |
+| `symrelay/account.py` | Sign-in state, token file, sign-out |
+| `symrelay/remote_auth.py` | QR sign-in (Discord's remote-auth gateway) |
 | `symrelay/demo.py` | Fake Discord for UI work |
 | `symrelay/render.py` | Markdown → Qt StyledText subset, mentions, emoji → shortcodes |
 | `symrelay/media.py` | CDN fetch → small JPEG, round avatars pre-baked |

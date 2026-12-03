@@ -24,7 +24,13 @@ USERS = {
     910000000000000003: ("Kaisa", None),
     910000000000000004: ("Petteri", "#fee75c"),
 }
+DM_GUILD = 0
 GUILDS = [
+    # Direct messages, shown to the phone as one pseudo-server like the real bridge does.
+    (DM_GUILD, "Direct Messages", [
+        (940000000000000001, "Aino", None),
+        (940000000000000002, "Ville", None),
+    ]),
     (920000000000000001, "Nokia Nostalgia", [
         (930000000000000001, "general", "Text"),
         (930000000000000002, "symbian-dev", "Text"),
@@ -76,7 +82,7 @@ class DemoBackend:
         self._task: asyncio.Task | None = None
         self._channels = {
             cid: {"id": str(cid), "name": name, "category": cat, "position": i, "topic": "",
-                  "guild": str(gid), "last_message_id": None}
+                  "guild": str(gid), "last_message_id": None, "kind": "dm" if gid == DM_GUILD else "text"}
             for gid, _, chans in GUILDS
             for i, (cid, name, cat) in enumerate(chans)
         }
@@ -109,7 +115,7 @@ class DemoBackend:
             highlight = self.relay.is_highlight(HighlightInput(
                 text=text, author_id=author_id, mentioned_user_ids=mentioned, mentioned_role_ids=set(),
                 mentions_everyone="@everyone" in raw, reply_to_mine=self.relay.replies_to_mine(reply_to),
-                is_mine=mine), guild_id)
+                is_mine=mine), guild_id or None) or (guild_id == DM_GUILD and not mine)
         return {
             "id": str(mid), "channel": str(cid), "guild": str(guild_id),
             "author": {"id": str(author_id), "name": name, "avatar": avatar_path(name), "color": color, "bot": False},
@@ -118,13 +124,20 @@ class DemoBackend:
             "attachments": [], "embeds": [],
         }
 
+    def _author_for(self, cid: int, seeding: bool = False) -> int:
+        """Anyone in a server channel; in a DM only the other person (or you, in history)."""
+        if self._channels[cid]["guild"] != str(DM_GUILD):
+            return self.rng.choice(list(USERS))
+        partner = next(u for u, (n, _) in USERS.items() if n == self._channels[cid]["name"])
+        return self.rng.choice([partner, ME_ID]) if seeding else partner
+
     def _seed_history(self) -> None:
         now = time.time()
         for cid in self._channels:
             t = now - 3600 * 3
             for i in range(self.rng.randint(25, 70)):
                 t += self.rng.randint(20, 240)
-                author = self.rng.choice(list(USERS))
+                author = self._author_for(cid, seeding=True)
                 msg = self._make(cid, author, self.rng.choice(LINES), ts=t)
                 self._history[cid].append(msg)
             self._channels[cid]["last_message_id"] = int(self._history[cid][-1]["id"])
@@ -145,10 +158,11 @@ class DemoBackend:
             self._task.cancel()
 
     def me(self) -> dict:
-        return {"id": str(ME_ID), "name": "SymbiBot (demo)", "avatar": avatar_path("S")}
+        return {"id": str(ME_ID), "name": "You (demo)", "avatar": avatar_path("Y")}
 
     def guilds(self) -> list[dict]:
-        return [{"id": str(gid), "name": name, "icon": avatar_path(name, 48)} for gid, name, _ in GUILDS]
+        return [{"id": str(gid), "name": name, "icon": avatar_path("@" if gid == DM_GUILD else name, 48)}
+                for gid, name, _ in GUILDS]
 
     def channels(self, guild_id: int) -> list[dict]:
         return [dict(c) for c in self._channels.values() if c["guild"] == str(guild_id)]
@@ -191,7 +205,7 @@ class DemoBackend:
 
     # ---------------------------------------------------------------- fake activity
     async def _respond(self, cid: int, reply_to: int) -> None:
-        uid = self.rng.choice(list(USERS))
+        uid = self._author_for(cid)
         await asyncio.sleep(1.5)
         self.relay.ingest_typing(cid, uid, USERS[uid][0])
         await asyncio.sleep(2.5)
@@ -201,8 +215,9 @@ class DemoBackend:
         texty = [c for c in self._channels if c != 930000000000000012]
         for n in itertools.count():
             await asyncio.sleep(self.rng.uniform(6, 14))
-            cid = self.rng.choice(texty)
-            uid = self.rng.choice(list(USERS))
+            # DMs ping you every time, so keep them rare.
+            cid = self.rng.choice(texty if n % 7 == 6 else [c for c in texty if c < 940000000000000000])
+            uid = self._author_for(cid)
             self.relay.ingest_typing(cid, uid, USERS[uid][0])
             await asyncio.sleep(self.rng.uniform(1.5, 3.5))
             line = self.rng.choice(LINES)

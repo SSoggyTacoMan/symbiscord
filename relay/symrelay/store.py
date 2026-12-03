@@ -47,6 +47,11 @@ class Store:
     def close(self) -> None:
         self.db.close()
 
+    def reset(self) -> None:
+        """Forget everything (another account signed in): messages, read markers, kv."""
+        self.db.executescript("DELETE FROM messages; DELETE FROM read_state; DELETE FROM kv;")
+        self.db.commit()
+
     # ---- messages -------------------------------------------------------
     def put(self, msg: dict) -> None:
         """Insert or replace a rendered message dict (see render.py)."""

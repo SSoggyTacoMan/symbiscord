@@ -8,3 +8,7 @@ __pycache__/
 .remember/
 phone/build*/
 *.sis
+
+# Your Discord token (QR sign-in / --set-token). Never commit.
+*.token
+*.token.tmp
