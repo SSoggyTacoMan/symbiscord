@@ -32,7 +32,7 @@ Page {
             MenuItem { text: "Jump to latest"; onClicked: page.jumpToEnd() }
             MenuItem { text: "Reload channel"; onClicked: page.client.openChannel(page.client.currentChannel, true) }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
-            MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
         }
     }
 

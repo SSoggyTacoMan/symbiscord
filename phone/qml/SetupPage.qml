@@ -1,4 +1,5 @@
-// Onboarding: relay address + key, tested live before saving. Shown once.
+// Onboarding and connection settings: relay mode (address + key, tested live before
+// saving) or direct mode (no relay; the phone signs in to Discord itself).
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import "js/theme.js" as T
@@ -11,6 +12,8 @@ Page {
     property bool busy: false
     property bool okResult: false
     property string result: ""
+    property string choice: client && client.direct ? "direct" : "relay"
+    property bool modeChanged: false
 
     orientationLock: PageOrientation.LockPortrait
 
@@ -41,8 +44,58 @@ Page {
                 font.pixelSize: 30
                 font.bold: true
             }
+            Text { textFormat: Text.PlainText; text: "Connect through"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
+            ButtonRow {
+                width: parent.width
+                Button {
+                    text: "Relay"
+                    height: T.touch
+                    checked: page.choice === "relay"
+                    onClicked: { page.choice = "relay"; page.result = ""; }
+                }
+                Button {
+                    text: "Direct"
+                    height: T.touch
+                    checked: page.choice === "direct"
+                    onClicked: { page.choice = "direct"; page.result = ""; }
+                }
+            }
+
+            // ---- direct mode
+            Text {
+                textFormat: Text.PlainText
+                visible: page.choice === "direct"
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: platformStyle.colorNormalMid
+                font.pixelSize: T.fontSmall
+                text: "This phone talks to Discord itself: no relay or server needed. It needs a firmware with TLS 1.2, such as Reborn. You sign in on the next screen."
+            }
+            Text {
+                textFormat: Text.PlainText
+                visible: page.choice === "direct"
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: T.red
+                font.pixelSize: T.fontSmall
+                text: "This signs in as your own account, which breaks Discord's rules: the account can be banned. In direct mode your sign-in token is stored on this phone."
+            }
+            Button {
+                visible: page.choice === "direct"
+                width: parent.width
+                height: T.touch
+                text: page.client && page.client.direct ? "Keep direct mode" : "Use direct mode"
+                onClicked: {
+                    page.modeChanged = !page.client.direct;
+                    page.client.setMode("direct");
+                    saveTimer.start();
+                }
+            }
+
+            // ---- relay mode
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+                visible: page.choice === "relay"
                 width: parent.width
                 wrapMode: Text.Wrap
                 color: platformStyle.colorNormalMid
@@ -50,18 +103,20 @@ Page {
                 text: "Enter your relay's address and key, for example https://1.2.3.4:8443. The first connection remembers the relay's certificate; after that, only that relay is trusted."
             }
 
-            Text { textFormat: Text.PlainText; text: "Relay address"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { visible: page.choice === "relay"; textFormat: Text.PlainText; text: "Relay address"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: urlField
+                visible: page.choice === "relay"
                 width: parent.width
                 text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl : "https://"
                 placeholderText: "https://1.2.3.4:8443"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             }
 
-            Text { textFormat: Text.PlainText; text: "Relay key"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { visible: page.choice === "relay"; textFormat: Text.PlainText; text: "Relay key"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: keyField
+                visible: page.choice === "relay"
                 width: parent.width
                 text: page.client ? page.client.relayKey : ""
                 placeholderText: "RELAY_KEY from the relay's .env"
@@ -70,6 +125,7 @@ Page {
             }
 
             Button {
+                visible: page.choice === "relay"
                 width: parent.width
                 height: T.touch
                 text: page.busy ? "Checking…" : "Connect"
@@ -82,6 +138,8 @@ Page {
                         page.okResult = ok;
                         page.result = msg;
                         if (ok) {
+                            page.modeChanged = page.client.direct;
+                            page.client.setMode("relay");
                             page.client.saveRelay(urlField.text, keyField.text);
                             saveTimer.start();
                         }
@@ -106,7 +164,8 @@ Page {
         id: saveTimer
         interval: 700
         onTriggered: {
-            if (page.firstRun) page.app.goHome();
+            // A new mode means a new account's servers: start over from the top.
+            if (page.firstRun || page.modeChanged) page.app.goHome();
             else pageStack.pop();
             page.client.bootstrapped = false;
             page.client.everOnline = false;

@@ -19,7 +19,7 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
-            MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
         }
     }
 

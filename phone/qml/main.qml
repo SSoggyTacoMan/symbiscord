@@ -1,4 +1,5 @@
-// Symbiscord: a Discord client for Symbian Belle, talking to its own relay.
+// Symbiscord: a Discord client for Symbian Belle, talking to its own relay or, in
+// direct mode, to Discord itself.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import com.nokia.extras 1.1

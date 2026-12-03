@@ -14,9 +14,12 @@
         <file>qml/Skeleton.qml</file>
         <file>qml/Haptics.qml</file>
         <file>qml/Sound.qml</file>
+        <file>qml/DirectBackend.qml</file>
         <file>qml/js/theme.js</file>
         <file>qml/js/util.js</file>
         <file>qml/js/state.js</file>
+        <file>qml/js/direct.js</file>
+        <file>qml/js/emoji.js</file>
         <file>qml/sounds/ping.wav</file>
     </qresource>
 </RCC>

@@ -20,7 +20,7 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
-            MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
             MenuItem { text: "Sign out of Discord"; onClicked: signOutDialog.open() }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
@@ -29,7 +29,9 @@ Page {
     QueryDialog {
         id: signOutDialog
         titleText: "Sign out?"
-        message: "The relay forgets your Discord token. To use Symbiscord again you scan a new QR code."
+        message: page.client && page.client.direct
+                 ? "This phone forgets your Discord token and Discord signs it out. To use Symbiscord again you sign in again."
+                 : "The relay forgets your Discord token. To use Symbiscord again you scan a new QR code."
         acceptButtonText: "Sign out"
         rejectButtonText: "Cancel"
         onAccepted: page.client.signOut(function (ok) { if (!ok) page.app.toast("Couldn't sign out. Try again."); })
@@ -108,7 +110,8 @@ Page {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: page.client && page.client.connState === "auth" ? "The relay rejected the key" : "Can't reach the relay"
+            text: page.client && page.client.connState === "auth" ? "The relay rejected the key"
+                : page.client && page.client.direct ? "Can't reach Discord" : "Can't reach the relay"
             color: platformStyle.colorNormalLight
             font.pixelSize: T.fontLarge
             font.bold: true
@@ -120,12 +123,13 @@ Page {
             wrapMode: Text.Wrap
             text: page.client ? (page.client.connState === "auth"
                     ? "Check RELAY_KEY in the relay's .env."
+                    : page.client.direct ? "Check the connection. Retrying automatically."
                     : page.client.relayUrl + "\nIs the relay running? Retrying automatically.") : ""
             color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
         Button { width: parent.width; text: "Retry now"; onClicked: page.client.start() }
-        Button { width: parent.width; text: "Change relay"; onClicked: page.app.openSetup(false) }
+        Button { width: parent.width; text: "Connection settings"; onClicked: page.app.openSetup(false) }
     }
 
     Text {

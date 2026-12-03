@@ -9,9 +9,14 @@ Item {
     visible: false
 
     // ---- configuration (persisted) ------------------------------------------
+    // mode "relay": everything goes through your relay (docs/PROTOCOL.md).
+    // mode "direct": the same protocol, answered in process by DirectBackend.qml, which
+    // talks to Discord itself (docs/DIRECT-MODE.md). Everything below works the same.
+    property string mode: "relay"
+    property bool direct: mode === "direct"
     property string relayUrl: ""
     property string relayKey: ""
-    property bool configured: relayUrl !== ""
+    property bool configured: direct || relayUrl !== ""
 
     // ---- connection --------------------------------------------------------
     property string connState: "idle"     // idle | connecting | online | offline | auth
@@ -53,6 +58,9 @@ Item {
     signal notice(string text)
     signal signInNeeded()
 
+    // Direct mode's in-app relay. Loaded only in direct mode (its emoji table is big).
+    Loader { id: directLoader; source: client.direct ? "DirectBackend.qml" : "" }
+
     ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread
     ListModel { id: channelModel }    // cid, name, category, topic, unread, mentions, hasUnread
     ListModel { id: messageModel }    // see U.toItem()
@@ -79,8 +87,10 @@ Item {
         });
     }
     function loadSettings() {
+        mode = setting("mode", "relay") === "direct" ? "direct" : "relay";
         relayUrl = setting("relayUrl", "");
         relayKey = setting("relayKey", "");
+        native.setRelayUrl(relayUrl);   // the only host whose certificate may be pinned
     }
     function saveRelay(url, key) {
         url = U.trim(url);
@@ -90,6 +100,43 @@ Item {
         relayKey = U.trim(key);
         setSetting("relayUrl", relayUrl);
         setSetting("relayKey", relayKey);
+        native.setRelayUrl(relayUrl);
+    }
+
+    // Switch between relay and direct mode. Everything shown so far belongs to the old
+    // mode's account and connection, so it is dropped; start() then loads the new one.
+    function setMode(m) {
+        m = m === "direct" ? "direct" : "relay";
+        if (m === mode) return;
+        if (directLoader.item) directLoader.item.shutdown();
+        pollGen++;
+        if (S.pollXhr) {
+            try { S.pollXhr.abort(); } catch (e) {}
+            S.pollXhr = null;
+        }
+        reconnectTimer.stop();
+        S.guilds = [];
+        S.channels = {};
+        S.order = {};
+        S.unread = {};
+        S.cache = {};
+        S.cacheOrder = [];
+        S.outbox = [];
+        guildModel.clear();
+        channelModel.clear();
+        messageModel.clear();
+        currentGuild = "";
+        currentChannel = "";
+        pendingChannel = "";
+        setSetting("lastChannel", "");
+        epoch = "";
+        seq = 0;
+        bootstrapped = false;
+        everOnline = false;
+        signedIn = true;
+        connState = "idle";
+        mode = m;
+        setSetting("mode", m);
     }
     function lastChannel() {
         return { guild: setting("lastGuild", ""), channel: setting("lastChannel", ""),
@@ -116,6 +163,11 @@ Item {
 
     // cb(status, json). status 0 = network error / timeout. Returns the xhr.
     function request(method, path, body, cb, timeoutMs, baseOverride, keyOverride) {
+        if (direct && !baseOverride) {
+            if (directLoader.item) return directLoader.item.request(method, path, body, cb, timeoutMs);
+            cb(0, null);
+            return null;
+        }
         var xhr = new XMLHttpRequest();
         var finished = false;
         var timer = timerComponent.createObject(client, { interval: timeoutMs || 15000 });
@@ -151,6 +203,7 @@ Item {
     // Absolute URL for a relay-relative media path (Image can't send headers: key goes in the query).
     function mediaUrl(path) {
         if (!path) return "";
+        if (direct) return directLoader.item ? directLoader.item.imageUrl(path) : "";
         return relayUrl + path + "&key=" + encodeURIComponent(relayKey);
     }
 
@@ -159,6 +212,7 @@ Item {
         url = U.trim(url);
         if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
+        native.setRelayUrl(url);        // its certificate is remembered on this first contact
         request("GET", "/health", null, function (status, d) {
             if (status === 0) cb(false, "Can't reach " + url + ". Same WLAN? Is the relay running?");
             else if (!d || d.app !== "symrelay") cb(false, "Something answered, but it isn't the relay.");
@@ -170,11 +224,21 @@ Item {
     }
 
     // ======================================================================
-    // Discord sign-in (the token stays on the relay; the phone only shows the QR)
+    // Discord sign-in. Relay mode: the token stays on the relay; the phone only shows
+    // the QR. Direct mode: the phone signs in itself and keeps the token.
     // ======================================================================
     function loginStatus(cb) { request("GET", "/login", null, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
     function startQr(cb) { request("POST", "/login/qr", {}, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
-    function qrUrl(serial) { return relayUrl + "/login/qr.png?n=" + serial + "&key=" + encodeURIComponent(relayKey); }
+    function qrUrl(serial) {
+        if (direct) return "image://symbiscord/qr/" + serial;
+        return relayUrl + "/login/qr.png?n=" + serial + "&key=" + encodeURIComponent(relayKey);
+    }
+    // Direct mode only. cb(ok, message)
+    function signInWithToken(token, cb) {
+        request("POST", "/login/token", { token: token }, function (st, d) {
+            cb(st === 200, st === 200 ? "" : (d && d.detail ? d.detail : "Sign-in failed (" + st + ")."));
+        }, 10000);
+    }
     function signOut(cb) {
         request("POST", "/logout", { confirm: "yes" }, function (st, d) {
             if (st === 200) bootstrap(null);

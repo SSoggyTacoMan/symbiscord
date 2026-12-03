@@ -1,5 +1,7 @@
-// Sign in to Discord by QR code. The relay talks to Discord; this page only shows the
-// code the relay made and polls how it's going. Your token never reaches the phone.
+// Sign in to Discord by QR code. Relay mode: the relay talks to Discord; this page only
+// shows the code the relay made and polls how it's going, and the token never reaches
+// the phone. Direct mode: the same, answered by the in-app relay (DirectBackend.qml),
+// which keeps the token on the phone; a typed token is the fallback there.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import "js/theme.js" as T
@@ -11,7 +13,10 @@ Page {
     objectName: "login"
     orientationLock: PageOrientation.LockPortrait
 
-    property string qrState: "starting"   // the relay's QR state: starting|qr|scanned|done|expired|cancelled|failed
+    property string qrState: "starting"   // the relay's QR state: [preparing|]starting|qr|scanned|done|expired|cancelled|failed
+    property bool direct: client ? client.direct : false
+    property bool showToken: false
+    property string tokenError: ""
     property int serial: 0
     property string scannedBy: ""
     property string error: ""
@@ -27,7 +32,8 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "New QR code"; onClicked: page.renew() }
-            MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Sign in with a token"; visible: page.direct; onClicked: page.showToken = true }
+            MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
     }
@@ -103,7 +109,8 @@ Page {
                     anchors.centerIn: parent
                     width: 48; height: 48
                     running: visible
-                    visible: page.qrState === "starting" || page.qrState === "done" || (page.qrState === "qr" && qr.status !== Image.Ready)
+                    visible: page.qrState === "preparing" || page.qrState === "starting" || page.qrState === "done"
+                             || (page.qrState === "qr" && qr.status !== Image.Ready)
                 }
                 Text {
                     textFormat: Text.PlainText  // remote strings: never auto-detect rich text
@@ -130,6 +137,7 @@ Page {
                     : page.qrState === "expired" ? "That code expired."
                     : page.qrState === "cancelled" ? "Sign-in was cancelled on the other phone."
                     : page.qrState === "failed" ? page.error
+                    : page.qrState === "preparing" ? "Making a sign-in key on this phone. The first time this takes up to a minute…"
                     : "Getting a code from Discord…"
             }
 
@@ -140,6 +148,47 @@ Page {
                 onClicked: { page.autoRenewals = 0; page.renew(); }
             }
 
+            // Direct mode's fallback when the QR route fails (a captcha, no second phone).
+            Column {
+                visible: page.direct && page.showToken
+                width: parent.width
+                spacing: platformStyle.paddingMedium
+                TextField {
+                    id: tokenField
+                    width: parent.width
+                    placeholderText: "Discord token"
+                    echoMode: TextInput.PasswordEchoOnEdit
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                }
+                Button {
+                    width: parent.width
+                    height: T.touch
+                    text: "Sign in"
+                    enabled: tokenField.text !== ""
+                    onClicked: {
+                        page.tokenError = "";
+                        page.client.signInWithToken(tokenField.text, function (ok, why) {
+                            if (ok) {
+                                tokenField.text = "";
+                                page.qrState = "done";
+                                page.client.start();
+                            } else {
+                                page.tokenError = why;
+                            }
+                        });
+                    }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    visible: page.tokenError !== ""
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    color: T.red
+                    font.pixelSize: platformStyle.fontSizeSmall
+                    text: page.tokenError
+                }
+            }
+
             Rectangle { width: parent.width; height: 1; color: T.line }
 
             Text {
@@ -148,9 +197,13 @@ Page {
                 wrapMode: Text.Wrap
                 color: platformStyle.colorNormalMid
                 font.pixelSize: platformStyle.fontSizeSmall
-                text: "This signs in as your own account, which breaks Discord's rules: the account can be banned. "
-                    + "Your token stays on your relay and is never stored on this phone.\n\n"
-                    + "No other phone to scan with? On the server run:  symrelay --set-token"
+                text: page.direct
+                    ? "This signs in as your own account, which breaks Discord's rules: the account can be banned. "
+                      + "In direct mode your token is stored on this phone; Sign out removes it and signs it out at Discord.\n\n"
+                      + "No other phone to scan with? Options, Sign in with a token."
+                    : "This signs in as your own account, which breaks Discord's rules: the account can be banned. "
+                      + "Your token stays on your relay and is never stored on this phone.\n\n"
+                      + "No other phone to scan with? On the server run:  symrelay --set-token"
             }
         }
     }

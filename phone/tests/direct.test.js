@@ -1,0 +1,779 @@
+// Tests for phone/qml/js/direct.js (direct mode's in-app relay), with a fake env:
+// fake clock and timers, scripted HTTP, and fake gateway / remote-auth sockets.
+//
+//   node --test phone/tests/
+//
+// The render parity test runs the relay's own render.py (relay/.venv) on the same
+// inputs and expects identical output; it is skipped if that venv is missing.
+
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { spawnSync } = require("node:child_process");
+
+const ROOT = path.resolve(__dirname, "..", "..");
+const SRC = fs.readFileSync(path.join(ROOT, "phone/qml/js/direct.js"), "utf8").replace(/^\.pragma library/m, "");
+const EMOJI_SRC = fs.readFileSync(path.join(ROOT, "phone/qml/js/emoji.js"), "utf8").replace(/^\.pragma library/m, "");
+const PY = path.join(ROOT, "relay/.venv/bin/python");
+
+const TOKEN = "fake-test-token-part-one.fake-part-two.fake-part-three-not-a-real-token";  // shaped like one, never real
+const ME = "100000000000000001";
+const GUILD = "200000000000000001";
+const GENERAL = "300000000000000001";
+const SECRET = "300000000000000002";
+const STAFF = "300000000000000003";
+const CATEGORY = "300000000000000009";
+const DM = "400000000000000001";
+const ROLE_STAFF = "500000000000000001";
+const ALICE = "100000000000000002";
+const BOB = "100000000000000003";
+
+// Snowflake for a time (ms since the Unix epoch) + an increment
+function snow(ms, inc) {
+    return ((BigInt(ms) - 1420070400000n) << 22n | BigInt(inc || 0)).toString();
+}
+
+function load() {
+    const emoji = vm.createContext({});
+    vm.runInContext(EMOJI_SRC, emoji);
+    const ctx = vm.createContext({});
+    vm.runInContext(SRC, ctx);
+    return { ctx, emoji };
+}
+
+function makeEnv(opts) {
+    opts = opts || {};
+    let nextId = 0;
+    const env = {
+        t: Date.UTC(2026, 11, 3, 12, 0, 0),
+        timers: [],
+        kv: Object.assign({}, opts.kv || {}),
+        calls: [],               // HTTP requests made
+        routes: [],              // [matcher(req) -> [status, body] | undefined]
+        gwOpened: [], gwSent: [], gwClosedWith: [],
+        raOpened: [], raSent: [], raClosedWith: [],
+        qrText: "",
+        headers: null,
+        logs: [],
+        keyReady: !!opts.keyReady,
+        prepareCb: null,
+    };
+    env.now = () => env.t;
+    env.setTimeout = (fn, ms) => {
+        const h = { fn, at: env.t + Math.max(0, ms | 0), id: ++nextId, cancelled: false };
+        env.timers.push(h);
+        return h;
+    };
+    env.clearTimeout = (h) => { if (h) h.cancelled = true; };
+    env.log = (s) => env.logs.push(s);
+    env.randomHex = (n) => "ab".repeat(n);
+    env.kvGet = (k) => (k in env.kv ? env.kv[k] : null);
+    env.kvSet = (k, v) => { if (v === null) delete env.kv[k]; else env.kv[k] = String(v); };
+    env.setDiscordHeaders = (h) => { env.headers = h; };
+    env.setQrText = (t) => { env.qrText = t; };
+    env.http = (method, url, headers, body, cb) => {
+        const req = { method, url, headers, body: body ? JSON.parse(body) : null, cb };
+        env.calls.push(req);
+        for (const r of env.routes) {
+            const res = r(req);
+            if (res) {
+                env.setTimeout(() => cb(res[0], typeof res[1] === "string" ? res[1] : JSON.stringify(res[1]), res[2] || null), 1);
+                return;
+            }
+        }
+        // unanswered: left pending (tests answer via req.cb)
+    };
+    env.gw = {
+        open: (url, origin) => env.gwOpened.push({ url, origin }),
+        send: (text) => env.gwSent.push(JSON.parse(text)),
+        close: (code) => env.gwClosedWith.push(code),
+    };
+    env.ra = {
+        open: (url, origin) => env.raOpened.push({ url, origin }),
+        send: (text) => env.raSent.push(JSON.parse(text)),
+        close: (code) => env.raClosedWith.push(code),
+    };
+    env.crypto = {
+        prepare: () => { env.prepared = (env.prepared || 0) + 1; },
+        hasKey: () => env.keyReady,
+        publicKey: () => "SPKI==",
+        fingerprint: () => "FP_abc",
+        decryptB64Url: (b) => (b === "enc-nonce" ? "nonce-proof" : ""),
+        decryptText: (b) => ({ "enc-user": "100000000000000002:0:abcd:alice", "enc-token": TOKEN }[b] || ""),
+        forget: () => { env.keyReady = false; },
+    };
+    // Run timers due up to now + ms, in order (callbacks may add more).
+    env.advance = (ms) => {
+        const end = env.t + (ms || 0);
+        for (;;) {
+            const due = env.timers.filter((h) => !h.cancelled && h.at <= end).sort((a, b) => a.at - b.at || a.id - b.id);
+            if (!due.length) break;
+            const h = due[0];
+            h.cancelled = true;
+            env.t = Math.max(env.t, h.at);
+            h.fn();
+        }
+        env.t = end;
+        env.timers = env.timers.filter((h) => !h.cancelled);
+    };
+    env.flush = () => env.advance(0);
+    return env;
+}
+
+// A direct core with env, optionally signed in, gateway at READY.
+function boot(opts) {
+    opts = opts || {};
+    const { ctx, emoji } = load();
+    const kv = opts.kv || {};
+    if (opts.signedIn !== false) kv.token = TOKEN;
+    kv.build = "999999";
+    kv.build_at = String(Date.UTC(2026, 11, 3, 11, 0, 0));
+    const env = makeEnv(Object.assign({}, opts, { kv }));
+    env.emoji = emoji;
+    if (opts.routes) env.routes.push(...opts.routes);
+    ctx.init(env);
+    env.flush();
+    const d = { ctx, env };
+    d.req = (method, p, body, timeout) => {
+        const out = { done: false };
+        let sync = true;
+        out.handle = ctx.request(method, p, body || null, (st, data) => {
+            assert.equal(sync, false, "request() must never call back synchronously");
+            // JSON round trip, as on the wire (and vm-realm arrays -> this realm's)
+            out.done = true; out.status = st; out.data = data === null ? null : JSON.parse(JSON.stringify(data));
+        }, timeout);
+        sync = false;
+        return out;
+    };
+    d.run = (method, p, body, ms) => {
+        const r = d.req(method, p, body);
+        env.advance(ms || 50);
+        assert.ok(r.done, method + " " + p + " did not finish");
+        return r;
+    };
+    d.gwFrame = (obj) => ctx.gwMessage(JSON.stringify(obj));
+    d.dispatch = (t, data, s) => d.gwFrame({ op: 0, t, s: s || 1, d: data });
+    if (opts.signedIn !== false && opts.ready !== false) {
+        ctx.gwOpened();
+        d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+        d.dispatch("READY", readyPayload(opts.readyExtra));
+        env.flush();
+    }
+    return d;
+}
+
+function readyPayload(extra) {
+    const p = {
+        v: 9,
+        user: { id: ME, username: "me", global_name: "Me Myself", avatar: null, discriminator: "0" },
+        session_id: "sess1",
+        resume_gateway_url: "wss://gateway-us-east1-b.discord.gg",
+        users: [
+            { id: ALICE, username: "alice", global_name: "Alice", avatar: "a1b2", discriminator: "0" },
+            { id: BOB, username: "bob", global_name: null, avatar: null, discriminator: "0" },
+        ],
+        guilds: [{
+            id: GUILD,
+            properties: { name: "Test Server", icon: "ic0n", owner_id: BOB },
+            roles: [
+                { id: GUILD, name: "@everyone", permissions: String(1024 | 65536 | 2048), position: 0, color: 0 },
+                { id: ROLE_STAFF, name: "Staff", permissions: "0", position: 3, color: 0xf47fff },
+            ],
+            channels: [
+                { id: CATEGORY, type: 4, name: "Text", position: 1 },
+                { id: GENERAL, type: 0, name: "general", position: 0, parent_id: CATEGORY, topic: "hi", last_message_id: snow(Date.UTC(2026, 11, 3, 10), 1), permission_overwrites: [] },
+                // hidden from @everyone
+                { id: SECRET, type: 0, name: "secret", position: 1, parent_id: CATEGORY, permission_overwrites: [{ id: GUILD, type: 0, allow: "0", deny: "1024" }] },
+                // hidden from @everyone, allowed for Staff
+                { id: STAFF, type: 0, name: "staff", position: 2, parent_id: CATEGORY, permission_overwrites: [{ id: GUILD, type: 0, allow: "0", deny: "1024" }, { id: ROLE_STAFF, type: 0, allow: "1024", deny: "0" }] },
+                { id: "300000000000000005", type: 2, name: "Voice", position: 3 },
+            ],
+        }],
+        merged_members: [[{ user_id: ME, roles: [ROLE_STAFF], nick: "Meep" }]],
+        private_channels: [
+            { id: DM, type: 1, recipient_ids: [ALICE], last_message_id: snow(Date.UTC(2026, 11, 3, 9), 1) },
+        ],
+        read_state: { entries: [{ id: GENERAL, last_message_id: snow(Date.UTC(2026, 11, 3, 9), 5), mention_count: 0 }] },
+    };
+    return Object.assign(p, extra || {});
+}
+
+function msg(id, channel, author, content, extra) {
+    return Object.assign({
+        id, channel_id: channel, type: 0, content,
+        author: author === ME ? { id: ME, username: "me", global_name: "Me Myself", avatar: null } :
+                author === ALICE ? { id: ALICE, username: "alice", global_name: "Alice", avatar: "a1b2" } :
+                { id: BOB, username: "bob", global_name: null, avatar: null, discriminator: "0" },
+        timestamp: "2026-12-03T12:00:00+00:00", edited_timestamp: null,
+        mentions: [], mention_roles: [], mention_everyone: false, attachments: [], embeds: [],
+    }, extra || {});
+}
+
+// ---------------------------------------------------------------- helpers
+
+test("snowflake helpers", () => {
+    const { ctx } = load();
+    assert.equal(ctx.sfCmp("9", "10"), -1);
+    assert.equal(ctx.sfCmp("175928847299117063", "175928847299117063"), 0);
+    assert.equal(ctx.sfCmp("175928847299117064", "175928847299117063"), 1);
+    assert.equal(ctx.sfDec("1000"), "999");
+    assert.equal(ctx.sfDec("1"), "0");
+    assert.equal(ctx.sfDec("175928847299117063"), "175928847299117062");
+    assert.equal(ctx.sfTime("175928847299117063"), 1462015105);     // Discord's docs example
+    assert.equal(ctx.low32("1099511627775"), 4294967295);
+    assert.equal(ctx.low32(String(2 ** 40 + 1024)), 1024);
+    const id = "1234567890123456789";
+    assert.equal(ctx.sfDiv(id, 4194304).q % 6, Number((BigInt(id) >> 22n) % 6n));
+});
+
+test("utf8 + base64 match Buffer", () => {
+    const { ctx } = load();
+    for (const s of ["", "a", "ab", "abc", "Ääkkönen ☃ 😀 \u{1F469}‍\u{1F4BB}", "https://cdn.discordapp.com/x?y=1&z=2"]) {
+        const bytes = Array.from(Buffer.from(s, "utf8"));
+        assert.deepEqual(Array.from(ctx.utf8(s)), bytes);
+        assert.equal(ctx.base64(ctx.utf8(s), false), Buffer.from(s).toString("base64"));
+        assert.equal(ctx.base64(ctx.utf8(s), true), Buffer.from(s).toString("base64url"));
+    }
+});
+
+test("imageUrl maps relay media paths to the image provider", () => {
+    const { ctx } = load();
+    const u = "https://cdn.discordapp.com/avatars/1/abc.png?size=64";
+    assert.equal(ctx.imageUrl("/media?s=40&u=" + encodeURIComponent(u) + "&shape=circle"),
+                 "image://symbiscord/m/40/c/" + Buffer.from(u).toString("base64url"));
+    assert.equal(ctx.imageUrl("/media?s=240&u=" + encodeURIComponent(u)),
+                 "image://symbiscord/m/240/s/" + Buffer.from(u).toString("base64url"));
+    assert.equal(ctx.imageUrl("/avatar?s=48&name=" + encodeURIComponent("Ä B")),
+                 "image://symbiscord/l/48/" + Buffer.from("Ä B").toString("base64url"));
+    assert.equal(ctx.imageUrl("image://symbiscord/qr/3"), "image://symbiscord/qr/3");
+    assert.equal(ctx.imageUrl(""), "");
+});
+
+// ---------------------------------------------------------------- render parity
+
+const NAMES = {
+    users: { "111": "Aino", "222": "Ville <3" },
+    roles: { "333": "Mods" },
+    channels: { "444": "general" },
+};
+const CORPUS = [
+    "plain text", "hello <@111> and <@!222> in <#444> for <@&333>, <@999>",
+    "**bold** __under__ *it* _it2_ ~~gone~~ ||secret||", "a*b*c snake_case_name 2*3*4",
+    "* not italic * and *x* and *a* *b*", "**a** *b* **c**",
+    "`code <b>` and ```py\nprint('<hi>')\n```", "```\n\nblock\n\n```after",
+    "> quoted\nnot quoted\n>also", "line1\nline2", "<a:party:123> <:ok:456>",
+    "@everyone @here @hereby", "see https://example.com/a?b=1&c=<2> ok", "5 < 6 & 7 > 3 \"q\" 'a'",
+    "😀 ❤️ ❤ 👩‍💻 🇫🇮 #️⃣ 1️⃣ © plain", "Ääkkönen ☃ snowman", "<t:1796240989:R> and <t:0>",
+    "   lots   of\n\n space   here   and a long tail that will be cut off   ", "", "*", "**", "__a__b",
+    "_a_ _ b_ _c _ *d *", "x*y* *z*w", "<@111>**bold**", "a\u0000b", "~~a~~~~b~~",
+];
+
+test("render matches relay/symrelay/render.py", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {
+    const py = spawnSync(PY, [path.join(__dirname, "render_parity.py")], {
+        input: JSON.stringify({ names: NAMES, inputs: CORPUS }), env: Object.assign({}, process.env, { TZ: "UTC" }),
+    });
+    assert.equal(py.status, 0, String(py.stderr));
+    const expected = JSON.parse(String(py.stdout));
+    process.env.TZ = "UTC";
+    const { ctx, emoji } = load();
+    ctx.E = makeEnv();
+    ctx.E.emoji = emoji;
+    const r = {
+        user: (id) => NAMES.users[id] || null,
+        role: (id) => NAMES.roles[id] || null,
+        channel: (id) => NAMES.channels[id] || null,
+    };
+    CORPUS.forEach((s, i) => {
+        assert.equal(ctx.toText(s, r), expected[i].text, "to_text " + JSON.stringify(s));
+        assert.equal(ctx.toHtml(s, r), expected[i].html, "to_html " + JSON.stringify(s));
+        assert.equal(ctx.snippet(s, 20), expected[i].snippet, "snippet " + JSON.stringify(s));
+    });
+});
+
+// ---------------------------------------------------------------- gateway + READY
+
+test("identify: super properties, capabilities, browser headers, build number", () => {
+    const d = boot({ ready: false });
+    const { env, ctx } = d;
+    assert.equal(env.gwOpened.length, 1);
+    assert.equal(env.gwOpened[0].url, "wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream");
+    assert.equal(env.gwOpened[0].origin, "https://discord.com");
+    assert.match(env.headers["User-Agent"], /Chrome\/\d+/);
+    assert.equal(env.headers["Origin"], "https://discord.com");
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    const id = env.gwSent.find((p) => p.op === 2);
+    assert.ok(id, "identify sent");
+    assert.equal(id.d.token, TOKEN);
+    assert.equal(id.d.capabilities, 22525);
+    assert.equal(id.d.properties.client_build_number, 999999);
+    assert.equal(id.d.properties.browser, "Chrome");
+    assert.equal(id.d.compress, false);
+    // heartbeat goes out within one interval, carrying the last seq
+    d.dispatch("SOMETHING", {}, 7);
+    env.advance(41250);
+    const hb = env.gwSent.filter((p) => p.op === 1);
+    assert.ok(hb.length >= 1);
+    assert.equal(hb[0].d, 7);
+});
+
+test("build number is fetched from discord.com when the cache is old", () => {
+    const { ctx, emoji } = load();
+    const env = makeEnv({ kv: { token: TOKEN } });
+    env.emoji = emoji;
+    env.routes.push((r) => r.url === "https://discord.com/login" ? [200, '<script src="/assets/sentry.ab12cd.js"></script>'] : undefined);
+    env.routes.push((r) => r.url === "https://static.discord.com/assets/sentry.ab12cd.js" ? [200, 'x={buildNumber:"512345",y:1}'] : undefined);
+    ctx.init(env);
+    assert.equal(env.gwOpened.length, 0, "waits for the build number");
+    env.advance(10);
+    assert.equal(env.kv.build, "512345");
+    assert.equal(env.gwOpened.length, 1);
+});
+
+test("bootstrap: servers, readable channels, DMs, unread from read state", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.signed_in, true);
+    assert.equal(b.ready, true);
+    assert.equal(b.me.name, "Me Myself");
+    assert.deepEqual(b.guilds.map((g) => g.id), ["0", GUILD]);
+    const dm = b.guilds[0];
+    assert.equal(dm.name, "Direct Messages");
+    assert.equal(dm.channels[0].name, "Alice");
+    assert.equal(dm.channels[0].kind, "dm");
+    const g = b.guilds[1];
+    assert.equal(g.name, "Test Server");
+    assert.match(g.icon, /^\/media\?s=48&u=.*icons.*&shape=circle$/);
+    // secret is hidden; staff is visible through the Staff role; voice is not text
+    assert.deepEqual(g.channels.map((c) => c.name), ["general", "staff"]);
+    assert.equal(g.channels[0].category, "Text");
+    assert.equal(g.channels[0].topic, "hi");
+    // general: Discord says read up to 09:00, newest message 10:00 -> unread dot
+    assert.equal(g.channels[0].has_unread, true);
+    assert.equal(g.has_unread, true);
+    // first sight of a DM with no read state: everything so far counts as read
+    assert.equal(dm.channels[0].has_unread, false);
+    // op 37 subscription for the guild
+    const sub = d.env.gwSent.find((p) => p.op === 37);
+    assert.ok(sub && sub.d.subscriptions[GUILD].typing);
+});
+
+test("bootstrap waits for the first READY", () => {
+    const d = boot({ ready: false });
+    const r = d.req("GET", "/bootstrap", null, 20000);
+    d.env.advance(100);
+    assert.equal(r.done, false);
+    d.ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    d.dispatch("READY", readyPayload());
+    d.env.advance(10);
+    assert.equal(r.done, true);
+    assert.equal(r.data.guilds.length, 2);
+});
+
+test("owner and administrator see every channel", () => {
+    const owner = boot({ readyExtra: { guilds: [Object.assign(readyPayload().guilds[0], { properties: { name: "Mine", owner_id: ME } })] } });
+    const g = owner.run("GET", "/bootstrap").data.guilds.find((x) => x.id === GUILD);
+    assert.deepEqual(g.channels.map((c) => c.name), ["general", "secret", "staff"]);
+
+    const p = readyPayload();
+    p.guilds[0].roles[1].permissions = "8";
+    const admin = boot({ readyExtra: { guilds: p.guilds } });
+    const g2 = admin.run("GET", "/bootstrap").data.guilds.find((x) => x.id === GUILD);
+    assert.equal(g2.channels.length, 3);
+});
+
+test("member overwrite can deny a channel", () => {
+    const p = readyPayload();
+    p.guilds[0].channels[1].permission_overwrites = [{ id: ME, type: 1, allow: "0", deny: "1024" }];
+    const d = boot({ readyExtra: { guilds: p.guilds } });
+    const g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === GUILD);
+    assert.deepEqual(g.channels.map((c) => c.name), ["staff"]);
+});
+
+// ---------------------------------------------------------------- messages + events
+
+test("live message: msg + unread events on the long-poll, ping for a mention", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    const poll = d.req("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&channel=" + GENERAL + "&timeout=25");
+    d.env.advance(10);
+    assert.equal(poll.done, false, "long-poll waits");
+    const id = snow(Date.UTC(2026, 11, 3, 12), 1);
+    d.dispatch("MESSAGE_CREATE", msg(id, GENERAL, ALICE, "hey <@" + ME + "> look", {
+        guild_id: GUILD, mentions: [{ id: ME, username: "me", global_name: "Me Myself", member: { nick: "Meep", roles: [] } }],
+        member: { nick: "Ally", roles: [ROLE_STAFF] },
+    }));
+    d.env.advance(10);
+    assert.equal(poll.done, true);
+    const types = poll.data.events.map((e) => e.type);
+    assert.deepEqual(types, ["msg", "unread"]);
+    const m = poll.data.events[0].message;
+    assert.equal(m.author.name, "Ally");
+    assert.equal(m.author.color, "#f47fff");
+    assert.equal(m.text, "hey @Meep look");
+    assert.equal(m.highlight, true);
+    assert.equal(m.ts, Math.floor(Date.UTC(2026, 11, 3, 12) / 1000));
+    assert.match(m.author.avatar, /^\/media\?s=40&u=.*avatars.*&shape=circle$/);
+    const un = poll.data.events[1];
+    assert.equal(un.unread, 1);
+    assert.equal(un.mentions, 1);
+    assert.deepEqual(un.ping, { author: "Ally", text: "hey @Meep look", channel_name: "general", id });
+});
+
+test("events for other channels are filtered; typing; reset on a stale epoch", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    const poll = d.req("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&channel=" + STAFF + "&timeout=25");
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 2), GENERAL, BOB, "elsewhere", { guild_id: GUILD }));
+    d.dispatch("TYPING_START", { channel_id: STAFF, user_id: BOB, guild_id: GUILD, member: { nick: null, roles: [], user: { id: BOB, username: "bob" } } });
+    d.env.advance(10);
+    assert.deepEqual(poll.data.events.map((e) => e.type), ["unread", "typing"]);
+    assert.equal(poll.data.events[1].user, "bob");
+    const stale = d.run("GET", "/events?since=1&epoch=nope&timeout=25");
+    assert.equal(stale.data.reset, true);
+});
+
+test("long-poll times out with no events and can be aborted", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    const poll = d.req("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=5", null, 32000);
+    d.env.advance(5001);
+    assert.equal(poll.done, true);
+    assert.deepEqual(poll.data.events, []);
+    const p2 = d.req("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=25");
+    p2.handle.abort();
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 3), GENERAL, BOB, "x", { guild_id: GUILD }));
+    d.env.advance(30000);
+    assert.equal(p2.done, false, "aborted poll never answers");
+});
+
+test("/messages: first page from Discord, then cache, gap, older pages", () => {
+    const base = Date.UTC(2026, 11, 3, 11);
+    const ids = [];
+    for (let i = 0; i < 60; i++) ids.push(snow(base + i * 1000, 0));
+    const page = (before, limit) => {
+        let list = before ? ids.filter((x) => BigInt(x) < BigInt(before)) : ids.slice();
+        list = list.slice(-limit).reverse();             // Discord: newest first
+        return list.map((id) => msg(id, GENERAL, BOB, "m" + ids.indexOf(id)));
+    };
+    const d = boot({ routes: [(r) => {
+        const m = /\/channels\/(\d+)\/messages\?limit=(\d+)(?:&before=(\d+))?$/.exec(r.url);
+        if (m && r.method === "GET") return [200, page(m[3], +m[2])];
+    }] });
+    const first = d.run("GET", "/messages?channel=" + GENERAL + "&limit=50").data;
+    assert.equal(first.channel, GENERAL);
+    assert.equal(first.messages.length, 50);
+    assert.equal(first.messages[0].text, "m10");
+    assert.equal(first.messages[49].text, "m59");
+    assert.equal(first.more_before, true);
+    const calls = d.env.calls.length;
+    // newer than the newest: nothing, from cache
+    const none = d.run("GET", "/messages?channel=" + GENERAL + "&after=" + ids[59]).data;
+    assert.deepEqual(none.messages, []);
+    // behind the cache floor: gap -> latest page
+    const gap = d.run("GET", "/messages?channel=" + GENERAL + "&after=" + ids[2]).data;
+    assert.equal(gap.gap, true);
+    assert.equal(d.env.calls.length, calls, "served from the cache");
+    // older: fetched from Discord
+    const older = d.run("GET", "/messages?channel=" + GENERAL + "&before=" + ids[10] + "&limit=40").data;
+    assert.equal(older.messages.length, 10);
+    assert.equal(older.messages[0].text, "m0");
+    assert.equal(older.more_before, false);
+    // unknown channel / unreadable channel
+    assert.equal(d.run("GET", "/messages?channel=" + SECRET).status, 404);
+    assert.equal(d.run("GET", "/messages?channel=abc").status, 400);
+    // the open channel's guild gets a channel subscription
+    const sub = d.env.gwSent.filter((p) => p.op === 37).pop();
+    assert.deepEqual(sub.d.subscriptions[GUILD].channels[GENERAL], [[0, 99]]);
+});
+
+test("send: mention expansion, allowed_mentions, nonce de-duplication, rate limit", () => {
+    let n = 0;
+    const d = boot({ routes: [(r) => {
+        const m = /\/channels\/(\d+)\/messages$/.exec(r.url);
+        if (m && r.method === "POST") {
+            n++;
+            return [200, msg(snow(Date.UTC(2026, 11, 3, 12), 100 + n), m[1], ME, r.body.content, { nonce: r.body.nonce })];
+        }
+    }] });
+    // Alice spoke in general recently
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 11, 59), 1), GENERAL, ALICE, "hi", { guild_id: GUILD }));
+    d.env.flush();
+    const r1 = d.run("POST", "/messages", { channel: GENERAL, content: "  @alice and @nobody, mail@x  ", nonce: "p1", reply_to: "123" });
+    assert.equal(r1.status, 200);
+    const sent = d.env.calls.filter((c) => c.method === "POST" && /messages$/.test(c.url));
+    assert.equal(sent[0].body.content, "<@" + ALICE + "> and @nobody, mail@x");
+    assert.deepEqual(sent[0].body.allowed_mentions, { parse: ["users"], replied_user: false });
+    assert.equal(sent[0].body.nonce, "p1");
+    assert.deepEqual(sent[0].body.message_reference, { message_id: "123", channel_id: GENERAL, fail_if_not_exists: false });
+    assert.equal(r1.data.message.mine, true);
+    assert.equal(r1.data.message.nonce, "p1");
+    // retry with the same nonce: same message, nothing posted
+    const again = d.run("POST", "/messages", { channel: GENERAL, content: "@alice", nonce: "p1" });
+    assert.equal(again.data.message.id, r1.data.message.id);
+    assert.equal(n, 1);
+    // burst of 4, then 429 with retry_after
+    for (let i = 2; i <= 4; i++) assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "x", nonce: "p" + i }).status, 200);
+    const limited = d.run("POST", "/messages", { channel: GENERAL, content: "x", nonce: "p5" });
+    assert.equal(limited.status, 429);
+    assert.ok(limited.data.retry_after > 0 && limited.data.retry_after <= 1.5);
+    d.env.advance(1600);
+    assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "x", nonce: "p5" }).status, 200);
+    // validation
+    assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "   " }).data.error, "empty_message");
+    assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "x".repeat(2001) }).data.error, "too_long");
+});
+
+test("read: marker moves, Discord ack with rotating ack token, read elsewhere", () => {
+    const d = boot({ routes: [(r) => /\/ack$/.test(r.url) ? [200, { token: "ackTok" }] : undefined] });
+    let b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.guilds[1].channels[0].has_unread, true);
+    const r = d.run("POST", "/read", { channel: GENERAL });
+    assert.deepEqual([r.data.unread, r.data.has_unread], [0, false]);
+    const acks = d.env.calls.filter((c) => /\/ack$/.test(c.url));
+    assert.equal(acks.length, 1);
+    assert.equal(acks[0].body.token, null);
+    assert.ok(acks[0].body.last_viewed > 4000);
+    d.run("POST", "/read", { channel: GENERAL, message_id: snow(Date.UTC(2026, 11, 3, 11), 0) });
+    assert.equal(d.env.calls.filter((c) => /\/ack$/.test(c.url))[1].body.token, "ackTok");
+    // a new message, then read on another device
+    const id = snow(Date.UTC(2026, 11, 3, 12, 5), 0);
+    d.dispatch("MESSAGE_CREATE", msg(id, GENERAL, BOB, "new", { guild_id: GUILD }));
+    b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.guilds[1].channels[0].unread, 1);
+    d.dispatch("MESSAGE_ACK", { channel_id: GENERAL, message_id: id });
+    b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.guilds[1].channels[0].unread, 0);
+    // markers persist (debounced)
+    d.env.advance(3100);
+    assert.equal(JSON.parse(d.env.kv.rs)[GENERAL], id);
+});
+
+test("a DM always counts as a mention; own messages never do", () => {
+    const d = boot();
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 9), DM, ALICE, "psst"));
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 10), DM, ME, "yes?"));
+    const b = d.run("GET", "/bootstrap").data;
+    const dm = b.guilds[0].channels[0];
+    assert.equal(dm.unread, 0, "replying marks the conversation read");
+});
+
+test("system messages, replies, attachments, embeds", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    const poll = d.req("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&channel=" + GENERAL + "&timeout=25");
+    const parent = msg(snow(Date.UTC(2026, 11, 3, 11), 1), GENERAL, ALICE, "original **post** with a long tail");
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 20), GENERAL, BOB, "reply", {
+        guild_id: GUILD, type: 19, message_reference: { message_id: parent.id }, referenced_message: parent,
+        attachments: [{ filename: "cat.jpg", size: 1000, content_type: "image/jpeg", width: 800, height: 600, url: "https://cdn.discordapp.com/a/cat.jpg", proxy_url: "https://media.discordapp.net/a/cat.jpg" },
+                      { filename: "notes.txt", size: 20, content_type: "text/plain", url: "https://cdn.discordapp.com/a/notes.txt" }],
+        embeds: [{ title: "Title", description: "desc <@" + ALICE + ">", color: 0x5865f2 }, { url: "x" }, { title: "third" }],
+    }));
+    d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 21), GENERAL, BOB, "", { guild_id: GUILD, type: 7 }));
+    d.env.advance(10);
+    const msgs = poll.data.events.filter((e) => e.type === "msg").map((e) => e.message);
+    const r = msgs[0];
+    assert.deepEqual(r.reply, { id: parent.id, author: "Alice", text: "original **post** with a long tail" });
+    assert.equal(r.attachments.length, 2);
+    assert.equal(r.attachments[0].image, true);
+    assert.match(r.attachments[0].thumb, /^\/media\?s=240&u=https%3A%2F%2Fmedia\.discordapp\.net/);
+    assert.equal(r.attachments[1].thumb, null);
+    assert.deepEqual(r.embeds, [{ title: "Title", text: "desc @Alice", color: "#5865f2" }]);
+    assert.equal(msgs[1].system, true);
+    assert.equal(msgs[1].text, "bob joined the server.");
+    assert.equal(msgs[1].html, "<i>bob joined the server.</i>");
+});
+
+test("edits and deletes reach the open channel", () => {
+    const d = boot();
+    const b = d.run("GET", "/bootstrap").data;
+    const id = snow(Date.UTC(2026, 11, 3, 12), 30);
+    d.dispatch("MESSAGE_CREATE", msg(id, GENERAL, BOB, "tpyo", { guild_id: GUILD }));
+    d.dispatch("MESSAGE_UPDATE", msg(id, GENERAL, BOB, "typo", { guild_id: GUILD, edited_timestamp: "2026-12-03T12:01:00+00:00" }));
+    d.dispatch("MESSAGE_UPDATE", { id, channel_id: GENERAL, embeds: [] });   // embed-only: ignored
+    d.dispatch("MESSAGE_DELETE", { id, channel_id: GENERAL });
+    const poll = d.run("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&channel=" + GENERAL + "&timeout=25");
+    const ev = poll.data.events.filter((e) => e.type !== "unread");
+    assert.deepEqual(ev.map((e) => e.type), ["msg", "edit", "del"]);
+    assert.equal(ev[1].message.text, "typo");
+    assert.equal(ev[1].message.edited, true);
+    assert.equal(ev[2].id, id);
+});
+
+// ---------------------------------------------------------------- connection life
+
+test("network drop: reconnect with backoff and resume", () => {
+    const d = boot();
+    const { env, ctx } = d;
+    const b = d.run("GET", "/bootstrap").data;
+    d.dispatch("X", {}, 42);
+    ctx.gwClosed(-1, "network");
+    const poll = d.run("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=0");
+    assert.deepEqual(poll.data.events.map((e) => [e.type, e.ready]), [["status", false]]);
+    env.advance(900);                     // 1 s backoff (50 ms of it went to the poll above)
+    assert.equal(env.gwOpened.length, 1);
+    env.advance(100);
+    assert.equal(env.gwOpened.length, 2);
+    assert.equal(env.gwOpened[1].url, "wss://gateway-us-east1-b.discord.gg/?encoding=json&v=9&compress=zlib-stream");
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    const resume = env.gwSent.filter((p) => p.op === 6).pop();
+    assert.deepEqual(resume.d, { token: TOKEN, session_id: "sess1", seq: 42 });
+    d.dispatch("RESUMED", {}, 43);
+    const p2 = d.run("GET", "/events?since=" + poll.data.seq + "&epoch=" + b.epoch + "&timeout=0");
+    assert.deepEqual(p2.data.events.map((e) => e.ready), [true]);
+});
+
+test("missed heartbeat ack: zombie connection is dropped", () => {
+    const d = boot();
+    d.env.advance(41250);                 // first beat (jittered) sent, no ack
+    d.env.advance(41250);                 // next beat finds no ack
+    assert.deepEqual(d.env.gwClosedWith, [4000]);
+    d.ctx.gwClosed(4000, "");
+    d.env.advance(600);
+    assert.equal(d.env.gwOpened.length, 2);
+});
+
+test("op 9 (not resumable) -> fresh identify; a new READY resets the phones' event log", () => {
+    const d = boot();
+    const { env, ctx } = d;
+    const b = d.run("GET", "/bootstrap").data;
+    let seq = b.seq;
+    d.gwFrame({ op: 9, d: false });
+    ctx.gwClosed(4000, "");
+    env.advance(6000);
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    assert.equal(env.gwSent.filter((p) => p.op === 2).length, 2, "identified again");
+    seq = d.run("GET", "/events?since=" + seq + "&epoch=" + b.epoch + "&timeout=0").data.seq;
+    const poll = d.req("GET", "/events?since=" + seq + "&epoch=" + b.epoch + "&timeout=25");
+    d.dispatch("READY", readyPayload({ session_id: "sess2" }));
+    env.advance(10);
+    assert.equal(poll.data.reset, true);
+});
+
+test("4004: token deleted, signed out", () => {
+    const d = boot();
+    d.ctx.gwClosed(4004, "Authentication failed");
+    assert.equal(d.env.kv.token, undefined);
+    const b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.signed_in, false);
+    assert.deepEqual(b.guilds, []);
+    d.env.advance(60000);
+    assert.equal(d.env.gwOpened.length, 1, "no reconnect");
+});
+
+test("REST 401: token deleted, signed out", () => {
+    const d = boot({ routes: [(r) => /messages\?limit/.test(r.url) ? [401, { message: "401: Unauthorized" }] : undefined] });
+    const r = d.run("GET", "/messages?channel=" + GENERAL);
+    assert.equal(r.status, 409);
+    assert.equal(d.env.kv.token, undefined);
+});
+
+test("READY from another account wipes the cache and read markers", () => {
+    const d = boot({ kv: { account_id: "100000000000000099", rs: JSON.stringify({ [GENERAL]: "1" }) } });
+    assert.equal(d.env.kv.account_id, ME);
+    d.env.advance(3100);
+    assert.notEqual(JSON.parse(d.env.kv.rs || "{}")[GENERAL], "1");
+});
+
+test("READY with auth_token replaces the stored token", () => {
+    const d = boot({ readyExtra: { auth_token: TOKEN + "x" } });
+    assert.equal(d.env.kv.token, TOKEN + "x");
+});
+
+// ---------------------------------------------------------------- sign-in
+
+test("QR sign-in end to end", () => {
+    const d = boot({ signedIn: false, routes: [(r) => r.url === "https://discord.com/api/v9/users/@me/remote-auth/login"
+        ? [200, { encrypted_token: "enc-token" }] : undefined] });
+    const { env, ctx } = d;
+    let s = d.run("GET", "/login").data;
+    assert.deepEqual([s.signed_in, s.qr.state], [false, "idle"]);
+    s = d.run("POST", "/login/qr", {}).data;
+    assert.equal(s.qr.state, "preparing", "makes an RSA key first");
+    assert.equal(env.prepared, 1);
+    env.keyReady = true;
+    ctx.cryptoDone(true, "");
+    assert.equal(env.raOpened[0].url, "wss://remote-auth-gateway.discord.gg/?v=2");
+    assert.equal(env.raOpened[0].origin, "https://discord.com");
+    ctx.raOpened();
+    ctx.raMessage(JSON.stringify({ op: "hello", heartbeat_interval: 41250, timeout_ms: 120000 }));
+    assert.deepEqual(env.raSent[0], { op: "init", encoded_public_key: "SPKI==" });
+    ctx.raMessage(JSON.stringify({ op: "nonce_proof", encrypted_nonce: "enc-nonce" }));
+    assert.deepEqual(env.raSent[1], { op: "nonce_proof", nonce: "nonce-proof" });
+    ctx.raMessage(JSON.stringify({ op: "pending_remote_init", fingerprint: "FP_abc" }));
+    s = d.run("GET", "/login").data;
+    assert.equal(s.qr.state, "qr");
+    assert.equal(s.qr.expires_in, 120);
+    assert.equal(env.qrText, "https://discord.com/ra/FP_abc");
+    env.advance(41250);
+    assert.deepEqual(env.raSent[2], { op: "heartbeat" });
+    ctx.raMessage(JSON.stringify({ op: "pending_ticket", encrypted_user_payload: "enc-user" }));
+    s = d.run("GET", "/login").data;
+    assert.deepEqual([s.qr.state, s.qr.user], ["scanned", "alice"]);
+    assert.equal(env.qrText, "");
+    ctx.raMessage(JSON.stringify({ op: "pending_login", ticket: "tkt" }));
+    env.advance(10);
+    const ex = env.calls.find((c) => /remote-auth\/login$/.test(c.url));
+    assert.deepEqual(ex.body, { ticket: "tkt" });
+    assert.equal(env.kv.token, TOKEN);
+    assert.equal(env.keyReady, false, "key forgotten after use");
+    s = d.run("GET", "/login").data;
+    assert.equal(s.signed_in, true);
+    assert.equal(env.gwOpened.length, 1, "gateway connecting");
+    assert.equal(d.run("POST", "/login/qr", {}).status, 409);
+});
+
+test("QR code expiry and failure states", () => {
+    const d = boot({ signedIn: false, keyReady: true });
+    d.run("POST", "/login/qr", {});
+    assert.equal(d.run("GET", "/login").data.qr.state, "starting");
+    d.ctx.raMessage(JSON.stringify({ op: "pending_remote_init", fingerprint: "other" }));
+    assert.equal(d.run("GET", "/login").data.qr.state, "failed");
+    d.run("POST", "/login/qr", {});
+    d.ctx.raMessage(JSON.stringify({ op: "pending_remote_init", fingerprint: "FP_abc" }));
+    d.ctx.raClosed(4003, "");
+    const s = d.run("GET", "/login").data;
+    assert.deepEqual([s.qr.state, s.qr.error, s.qr.serial], ["expired", undefined, 2]);
+    d.run("POST", "/login/qr", {});
+    d.ctx.raClosed(-1, "SSL handshake failed");
+    assert.match(d.run("GET", "/login").data.qr.error, /SSL handshake failed/);
+});
+
+test("token sign-in validates the token", () => {
+    const d = boot({ signedIn: false });
+    const bad = d.run("POST", "/login/token", { token: "hunter2" });
+    assert.equal(bad.status, 400);
+    assert.equal(d.env.kv.token, undefined);
+    const ok = d.run("POST", "/login/token", { token: "  " + TOKEN + "\n" });
+    assert.equal(ok.status, 200);
+    assert.equal(d.env.kv.token, TOKEN);
+    assert.equal(d.env.gwOpened.length, 1);
+});
+
+test("logout: needs confirm, revokes the token at Discord, forgets everything", () => {
+    const d = boot();
+    assert.equal(d.run("POST", "/logout", {}).status, 400);
+    const r = d.run("POST", "/logout", { confirm: "yes" });
+    assert.equal(r.data.signed_in, false);
+    const call = d.env.calls.find((c) => /auth\/logout$/.test(c.url));
+    assert.equal(call.headers.Authorization, TOKEN);
+    assert.equal(d.env.kv.token, undefined);
+    assert.equal(d.env.kv.account_id, undefined);
+    assert.ok(d.env.gwClosedWith.includes(1000));
+    assert.equal(d.run("GET", "/bootstrap").data.guilds.length, 0);
+});
+
+test("unknown routes and signed-out sends", () => {
+    const d = boot({ signedIn: false });
+    assert.equal(d.run("GET", "/nope").status, 404);
+    assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "x" }).status, 409);
+    const h = d.run("GET", "/health").data;
+    assert.equal(h.app, "symrelay");
+    assert.equal(h.direct, true);
+});
