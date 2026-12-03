@@ -4,7 +4,7 @@ A real Discord client for a Nokia N8 (Symbian Belle, Delight CFW), built as a pa
 
 ```mermaid
 flowchart LR
-  phone["N8: Symbiscord (Qt Quick 1.1)<br/>plain HTTP + JSON"] -- "home WLAN<br/>long-poll /events" --> relay["symrelay (Python 3)<br/>discord.py bot · SQLite cache<br/>image shrinker · rate limiter"]
+  phone["N8: Symbiscord (Qt Quick 1.1)<br/>plain HTTP + JSON"] -- "home WLAN<br/>long-poll /events" --> relay["symrelay (Python 3)<br/>signed in as you · SQLite cache<br/>image shrinker · rate limiter"]
   relay -- "TLS + WebSocket gateway" --> discord["Discord"]
 ```
 
@@ -13,7 +13,7 @@ clever, and the phone is a fast, thin, good-looking terminal.
 
 | Folder | What |
 |---|---|
-| [`relay/`](relay/README.md) | The relay. Bot setup steps, config, demo mode, tests |
+| [`relay/`](relay/README.md) | The relay. Sign-in, config, demo mode, tests |
 | [`phone/`](phone/README.md) | The QML app, launcher, `.pro` for the `.sis`, dev loop |
 | [`pys60/`](pys60/symbiscord_pipe.py) | PyS60 pipe test: proves phone → relay → Discord in 2 minutes, no SDK |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | The phone ⇄ relay API |
@@ -23,13 +23,17 @@ clever, and the phone is a fast, thin, good-looking terminal.
 1. **Relay, demo mode** (no Discord needed): `cd relay && uv venv && uv pip install -e . && .venv/bin/python -m symrelay --demo`
 2. **Prove the pipe (M0):** copy `pys60/symbiscord_pipe.py` to the phone, run it from the Python
    shell, and enter the address the relay printed. You should see "Pipe OK!" and the demo chat.
-3. **Real Discord:** follow [relay/README.md](relay/README.md) (create bot, Message Content intent, invite, `.env`).
-4. **The app:** build the `.sis` once ([phone/README.md](phone/README.md)), install, enter relay address + key.
+3. **Real Discord:** run the relay ([relay/README.md](relay/README.md)), then sign in from the app.
+4. **The app:** build the `.sis` once ([phone/README.md](phone/README.md)), install, enter relay address + key,
+   then scan the QR code it shows with the Discord app on your other phone.
    From then on it opens straight into your last channel, already live.
 
 ## What v1 does
 
-- Servers → channels → conversation, with Belle's own status bar, toolbar (Back / Options) and context menus.
+- Signs in as **your own account** by QR code (like Discord-WearOS): your DMs, group DMs and every server you're in.
+  The token stays on the relay; the phone never sees it.
+- Servers → channels → conversation, with Belle's own status bar, toolbar (Back / Options), list rows and menus.
+- Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
   tone + vibration + banner fires when you're not looking at that channel.
@@ -42,20 +46,26 @@ clever, and the phone is a fast, thin, good-looking terminal.
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
-Not in v1: uploads, reactions, threads/forums, DMs, voice (never), Belle notification-shade
+Not in v1: uploads, reactions, threads/forums, voice (never), Belle notification-shade
 entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
 
 ## Ban risk and Terms of Service: read this
 
-- **This uses a bot token, never your user token.** Self-bots (automating a user account) violate
-  Discord's Terms of Service and get accounts banned. A bot token is official API usage.
-- Third-party *clients* are still a gray zone: you're reading Discord through your own bot, and the
-  people you talk to see a bot (tagged BOT) speaking, not your account.
-- **Read-mostly use is low risk.** Sending text at human pace is fine. The relay enforces a send rate
-  limit and blocks `@everyone`/role pings from the phone.
-- A **fresh bot account that uploads media can get spam-flagged.** The Discord-WearOS author ran into
-  this. Symbiscord deliberately has no upload feature.
-- Only invite the bot to servers where you have permission to add bots.
+- **Symbiscord signs in as your own Discord account.** Discord calls this a self-bot and its
+  [rules forbid it](https://support.discord.com/hc/articles/115002192352): **the account can be terminated**.
+  Discord-WearOS and other third-party clients carry the same risk. The owner chose this knowingly
+  (the first version used a bot account to avoid it; see deviation 12).
+- **Your token is your whole account.** It lives only in the relay's token file (owner-only, never in
+  git, never on the phone). Anyone who gets into the relay's server, or learns the relay key, can act
+  as you. Treat the relay key like a password.
+- **Expect a security check on first sign-in.** The relay connects from a server's IP, not your home,
+  so Discord may ask for phone verification or a password reset. That's Discord protecting you.
+- **Behave like a person.** The relay only does what you do on the phone: no automation, a send rate
+  limit, and `@everyone`/role pings are blocked from the phone.
+- **Media uploads get accounts flagged.** The Discord-WearOS author ran into this. Symbiscord
+  deliberately has no upload feature.
+- If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
+  the token and the app asks you to sign in again.
 
 ## Where I deviated from the brief, and why
 
@@ -77,16 +87,23 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
    several message lists in memory. Overscroll gives the same gesture for one list's cost.
 8. **PyS60 is a pipe test, not a prototype UI.** QML's XHR proved enough to build the real client
    directly. The PyS60 script still gives the "prove the pipe in 2 minutes" moment without the SDK.
-9. **Read markers live on the relay**, because bots have no Discord read state.
-10. **Demo mode** (`--demo`) for building and testing the UI without a bot, a token, or any rate limits.
-11. **The launcher loads QML from the memory card when present**, so you compile once and iterate by copying files.
+9. **Read markers live on the relay** and follow Discord's own read state, so the phone gets instant
+   unread counts without asking Discord, and still agrees with your other devices.
+10. **Demo mode** (`--demo`) for building and testing the UI without an account, a token, or any rate limits.
+11. **The launcher loads QML from the memory card when present** (dev builds only), so you compile once and iterate by copying files.
+12. **Your own account instead of a bot (owner's decision).** The brief said "bot token, never a user
+    token". The owner overrode that to get DMs and all servers, accepting the ban risk above.
+    Sign-in is by QR code (Discord's own remote-auth flow) so the token is never typed on the phone;
+    `symrelay --set-token` on the server is the fallback.
+13. **DMs are a pseudo-server** ("Direct Messages", id `0`) at the top of the server list, so the phone
+    reuses the channel list and chat screens unchanged.
 
 ## Status
 
 | Milestone | State |
 |---|---|
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
-| M1 read + live | Done: relay is tested end to end (23 tests + live curl checks); QML written, untested on hardware |
+| M1 read + live | Done: relay is tested end to end (34 tests, incl. QR sign-in against a fake gateway); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
 | M4 packaging | `.pro`, `.qrc`, icon, launcher written. **`.sis` not built** (needs the Windows Qt SDK) |

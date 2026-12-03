@@ -1,4 +1,4 @@
-// Symbiscord: a Discord client for Symbian Belle, talking to a LAN relay.
+// Symbiscord: a Discord client for Symbian Belle, talking to its own relay.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import com.nokia.extras 1.1
@@ -13,6 +13,10 @@ PageStackWindow {
         id: client
         onPing: app.mentioned(author, text, channelName, channelId)
         onNotice: app.toast(text)
+        onSignInNeeded: app.openLogin()
+        // Signed in (QR approved on the other phone): leave the login page.
+        onSignedInChanged: if (client.signedIn && pageStack.currentPage
+                               && pageStack.currentPage.objectName === "login") app.goHome()
     }
 
     // Optional QtMobility pieces, loaded so a missing module can't stop the app.
@@ -54,6 +58,11 @@ PageStackWindow {
         return p;
     }
     function openSetup(firstRun) { pageStack.push(Qt.resolvedUrl("SetupPage.qml"), pages({ firstRun: firstRun })); }
+    function openLogin() {
+        if (pageStack.currentPage && pageStack.currentPage.objectName === "login") return;
+        pageStack.clear();
+        pageStack.push(Qt.resolvedUrl("LoginPage.qml"), pages({}), true);
+    }
     function goHome() {
         pageStack.clear();
         pageStack.push(Qt.resolvedUrl("ServersPage.qml"), pages({}), true);

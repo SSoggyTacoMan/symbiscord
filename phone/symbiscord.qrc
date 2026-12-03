@@ -7,6 +7,8 @@
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/MessageDelegate.qml</file>
+        <file>qml/LoginPage.qml</file>
+        <file>qml/PageHeader.qml</file>
         <file>qml/Badge.qml</file>
         <file>qml/StatusPill.qml</file>
         <file>qml/Skeleton.qml</file>

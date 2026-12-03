@@ -66,7 +66,7 @@ Page {
                 role: "Title"
                 anchors.left: item.paddingItem.left
                 anchors.verticalCenter: parent.verticalCenter
-                text: "#"
+                text: model.prefix
                 color: item.mode === "pressed" ? platformStyle.colorPressed : platformStyle.colorNormalDark
             }
             ListItemText {
@@ -102,7 +102,7 @@ Page {
         width: parent.width - 48
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: "No channels the bot can read here.\nCheck its View Channel permission."
+        text: "No channels you can read here."
         color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }

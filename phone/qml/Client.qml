@@ -21,6 +21,7 @@ Item {
     property string epoch: ""
     property int seq: 0
     property bool bootstrapped: false
+    property bool signedIn: true          // relay is signed in to a Discord account
 
     // ---- navigation ----------------------------------------------------------
     property string meName: ""
@@ -28,6 +29,7 @@ Item {
     property string currentGuildName: ""
     property string currentChannel: ""
     property string currentChannelName: ""
+    property string currentChannelPrefix: "#"   // "#" channel, "@" DM, "" group DM
     property string currentTopic: ""
 
     // ---- conversation ------------------------------------------------------
@@ -49,6 +51,7 @@ Item {
     signal reloaded()
     signal ping(string author, string text, string channelName, string channelId)
     signal notice(string text)
+    signal signInNeeded()
 
     ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread
     ListModel { id: channelModel }    // cid, name, category, topic, unread, mentions, hasUnread
@@ -90,7 +93,8 @@ Item {
     }
     function lastChannel() {
         return { guild: setting("lastGuild", ""), channel: setting("lastChannel", ""),
-                 guildName: setting("lastGuildName", ""), channelName: setting("lastChannelName", "") };
+                 guildName: setting("lastGuildName", ""), channelName: setting("lastChannelName", ""),
+                 channelPrefix: setting("lastChannelPrefix", "#") };
     }
 
     // Show the last channel immediately (names from settings, skeleton rows) and
@@ -100,6 +104,7 @@ Item {
         currentGuild = last.guild;
         currentGuildName = last.guildName;
         currentChannelName = last.channelName;
+        currentChannelPrefix = last.channelPrefix !== undefined ? last.channelPrefix : "#";
         loadingMessages = true;
         pendingChannel = last.channel;
     }
@@ -158,9 +163,23 @@ Item {
             if (status === 0) cb(false, "Can't reach " + url + ". Same WLAN? Is the relay running?");
             else if (!d || d.app !== "symrelay") cb(false, "Something answered, but it isn't the relay.");
             else if (!d.authed) cb(false, "Wrong relay key.");
+            else if (d.me && !d.me.id) cb(true, "Connected. Next: sign in to Discord.");
             else if (!d.ready) cb(true, "Connected. The relay is still logging in to Discord.");
             else cb(true, "Connected as " + d.me.name + ".");
         }, 8000, url, key);
+    }
+
+    // ======================================================================
+    // Discord sign-in (the token stays on the relay; the phone only shows the QR)
+    // ======================================================================
+    function loginStatus(cb) { request("GET", "/login", null, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
+    function startQr(cb) { request("POST", "/login/qr", {}, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
+    function qrUrl(serial) { return relayUrl + "/login/qr.png?n=" + serial + "&key=" + encodeURIComponent(relayKey); }
+    function signOut(cb) {
+        request("POST", "/logout", { confirm: "yes" }, function (st, d) {
+            if (st === 200) bootstrap(null);
+            if (cb) cb(st === 200);
+        }, 15000);
     }
 
     // ======================================================================
@@ -191,6 +210,26 @@ Item {
         seq = d.seq;
         ready = d.ready;
         meName = d.me ? d.me.name : "";
+        var wasSignedIn = signedIn;
+        signedIn = d.signed_in !== false;
+        if (!signedIn) {
+            S.guilds = [];
+            S.channels = {};
+            S.order = {};
+            S.cache = {};
+            S.cacheOrder = [];
+            guildModel.clear();
+            channelModel.clear();
+            messageModel.clear();
+            currentGuild = "";
+            currentChannel = "";
+            pendingChannel = "";
+            loadingMessages = false;
+            setSetting("lastChannel", "");      // the next account won't have it
+            bootstrapped = true;
+            signInNeeded();
+            return;
+        }
         S.guilds = d.guilds;
         S.channels = {};
         S.order = {};
@@ -199,7 +238,8 @@ Item {
             S.order[g.id] = [];
             for (var j = 0; j < g.channels.length; j++) {
                 var c = g.channels[j];
-                S.channels[c.id] = { id: c.id, name: c.name, guild: g.id, category: c.category || "", topic: c.topic || "" };
+                S.channels[c.id] = { id: c.id, name: c.name, guild: g.id, category: c.category || "",
+                                     topic: c.topic || "", kind: c.kind || "text" };
                 S.unread[c.id] = { unread: c.unread, mentions: c.mentions, has_unread: c.has_unread };
                 S.order[g.id].push(c.id);
             }
@@ -245,9 +285,12 @@ Item {
             var c = S.channels[ids[i]];
             var u = S.unread[c.id] || { unread: 0, mentions: 0, has_unread: false };
             channelModel.append({ cid: c.id, name: c.name, category: c.category, topic: c.topic,
+                                  prefix: prefixFor(c.kind),
                                   unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread });
         }
     }
+
+    function prefixFor(kind) { return kind === "dm" ? "@" : kind === "group" ? "" : "#"; }
 
     function openGuild(gid) {
         currentGuild = gid;
@@ -517,6 +560,7 @@ Item {
         if (c.guild !== currentGuild) openGuild(c.guild);
         currentChannel = cid;
         currentChannelName = c.name;
+        currentChannelPrefix = prefixFor(c.kind);
         currentTopic = c.topic;
         S.typing = {};
         typingText = "";
@@ -525,6 +569,7 @@ Item {
         setSetting("lastChannel", cid);
         setSetting("lastGuildName", currentGuildName);
         setSetting("lastChannelName", c.name);
+        setSetting("lastChannelPrefix", currentChannelPrefix);
 
         var cached = S.cache[cid];
         if (cached && cached.length && !force) {

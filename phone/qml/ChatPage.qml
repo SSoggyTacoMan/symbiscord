@@ -162,7 +162,7 @@ Page {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: "#" + (page.client ? page.client.currentChannelName : "")
+                text: (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
                 elide: Text.ElideRight
                 color: platformStyle.colorNormalLight
                 font.pixelSize: T.fontLarge
@@ -243,7 +243,7 @@ Page {
                     textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                     visible: page.client && !page.client.moreBefore && page.client.messageModel.count > 0
                     anchors.centerIn: parent
-                    text: "This is the start of #" + (page.client ? page.client.currentChannelName : "")
+                    text: "This is the start of " + (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
                     color: platformStyle.colorNormalMid
                     font.pixelSize: T.fontSmall
                 }
@@ -363,7 +363,7 @@ Page {
                     anchors.left: parent.left
                     anchors.right: sendBtn.left; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    placeholderText: "Message #" + (page.client ? page.client.currentChannelName : "")
+                    placeholderText: "Message " + (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
                     onTextChanged: if (text !== "" && page.client) page.client.composing()
                     Keys.onReturnPressed: page.sendNow()
                     Keys.onEnterPressed: page.sendNow()

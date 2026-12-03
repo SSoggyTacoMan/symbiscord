@@ -21,8 +21,18 @@ Page {
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Sign out of Discord"; onClicked: signOutDialog.open() }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
+    }
+
+    QueryDialog {
+        id: signOutDialog
+        titleText: "Sign out?"
+        message: "The relay forgets your Discord token. To use Symbiscord again you scan a new QR code."
+        acceptButtonText: "Sign out"
+        rejectButtonText: "Cancel"
+        onAccepted: page.client.signOut(function (ok) { if (!ok) page.app.toast("Couldn't sign out. Try again."); })
     }
 
     Rectangle { anchors.fill: parent; color: T.bgChat }
@@ -110,7 +120,7 @@ Page {
             wrapMode: Text.Wrap
             text: page.client ? (page.client.connState === "auth"
                     ? "Check RELAY_KEY in the relay's .env."
-                    : page.client.relayUrl + "\nIs the relay running, and is the phone on the same WLAN? Retrying automatically.") : ""
+                    : page.client.relayUrl + "\nIs the relay running? Retrying automatically.") : ""
             color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
@@ -125,7 +135,7 @@ Page {
         width: parent.width - 48
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: "The bot isn't in any servers yet.\nInvite it with the link from the relay README."
+        text: "No servers or DMs yet."
         color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }

@@ -16,16 +16,22 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | `{ok, app:"symrelay", version, auth_required, authed, [ready, me, epoch, seq]}` |
-| GET | `/bootstrap` | Everything for launch in one round trip: `{epoch, seq, ready, me, guilds:[{id,name,icon,unread,mentions,has_unread, channels:[{id,name,category,position,topic,guild,unread,mentions,has_unread}]}]}` |
+| GET | `/bootstrap` | Everything for launch in one round trip: `{epoch, seq, ready, signed_in, me, guilds:[{id,name,icon,unread,mentions,has_unread, channels:[{id,name,kind,category,position,topic,guild,unread,mentions,has_unread}]}]}`. `signed_in:false` → show the sign-in page. Guild `"0"` holds DMs; `kind` is `text`, `dm` or `group`. |
 | GET | `/guilds` | `{guilds:[...]}` (same objects as above, without channels) |
 | GET | `/channels?guild=ID` | `{guild, channels:[...]}` |
 | GET | `/messages?channel=ID[&before=ID│&after=ID][&limit=1..100]` | `{channel, messages:[...oldest first], more_before?, gap?}`. With `after`, `gap:true` means the phone fell too far behind: replace the list with the returned latest page. |
 | POST | `/messages` | `{channel, content, nonce?, reply_to?}` → `{message}`. See *Sending*. |
-| POST | `/typing` | `{channel}`: shows "bot is typing" on Discord for ~10 s |
+| POST | `/typing` | `{channel}`: shows "you are typing" on Discord for ~10 s |
 | POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
 | GET | `/events?since=SEQ&epoch=E[&channel=ID][&timeout=0..30]` | Long-poll, see below |
 | GET | `/media?u=<discord cdn url>&s=16..360[&shape=circle]` | Downscaled JPEG (q60 ≤160 px, q70 above). Only Discord CDN hosts are proxied. |
 | GET | `/avatar?name=X&s=N` | Generated round letter avatar (JPEG) |
+| GET | `/login` | `{signed_in, ready, user, qr:{state, serial, user?, error?, expires_in?}}`. QR states: `idle starting qr scanned done expired cancelled failed` |
+| POST | `/login/qr` | Start a QR sign-in (no-op if one is running; `409` when already signed in) |
+| GET | `/login/qr.png` | The current QR code (PNG, black on white), `404` unless state is `qr`. Add `?n=<serial>` to defeat image caching |
+| POST | `/logout` | `{confirm:"yes"}`: delete the token and sign out. Everyone's phones get a `tree` event and re-bootstrap |
+
+The token itself never crosses this API in either direction.
 
 ### Message object
 
@@ -74,4 +80,4 @@ The relay keeps a numbered log (last 2000 events). The phone holds one `/events`
 
 ## Unread semantics
 
-Bots have no Discord read state, so the relay keeps its own per-channel read marker (SQLite). On first sight of a channel, existing history counts as read. `unread`/`mentions` count cached messages newer than the marker (excluding your own); `has_unread` also uses Discord's `last_message_id`, so the dot is right even for history the relay never cached.
+The relay keeps a per-channel read marker (SQLite) and follows Discord's read state: a channel read on another device (`MESSAGE_ACK`) moves the marker and emits `unread`, and `POST /read` acks the channel on Discord too. On first sight of a channel, existing history counts as read. `unread`/`mentions` count cached messages newer than the marker (excluding your own); `has_unread` also uses Discord's `last_message_id`, so the dot is right even for history the relay never cached.
