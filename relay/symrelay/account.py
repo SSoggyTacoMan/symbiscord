@@ -102,17 +102,23 @@ class Account:
         log.info("signed out; token file removed")
 
     def bridge_failed(self, reason: str, backend=None) -> None:
-        """Discord rejected the token at login (HTTP 401: changed password, "log out all
-        devices", ban). A rejected token is dead, so it is deleted, not kept around.
-        Ignored if it comes from a bridge that is no longer the current one (a slow
-        failure from before a newer sign-in must not sign that newer session out)."""
+        """Discord rejected the token: discord.py-self raises LoginFailure only when
+        GET /users/@me answers HTTP 401 (changed password, "log out all devices", ban).
+        Such a token is dead, so it is deleted rather than kept around.
+
+        A failure from a bridge that is no longer the current one (a late 401 from
+        before a newer sign-in) is ignored. The check runs again inside the task,
+        right before signing out, so a sign-in that lands in between is never undone."""
+        import asyncio
+
+        asyncio.get_running_loop().create_task(self._fail(reason, backend))
+
+    async def _fail(self, reason: str, backend) -> None:
         if backend is not None and backend is not self.relay.backend:
             log.info("ignoring a failure from a replaced Discord session (%s)", reason)
             return
         log.warning("Discord session ended (%s); signing out and deleting the token", reason)
-        import asyncio
-
-        asyncio.get_running_loop().create_task(self.sign_out())
+        await self.sign_out()
 
     def status(self) -> dict:
         me = self.relay.backend.me()

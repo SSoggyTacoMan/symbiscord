@@ -209,6 +209,17 @@ async def test_stale_session_failure_cannot_sign_out_a_newer_one(signed_out, tmp
     assert acc.signed_in and (tmp_path / "account.token").exists()
 
 
+async def test_sign_in_between_failure_and_sign_out_wins(signed_out, tmp_path):
+    """The failure is reported while the old bridge is current, but a new sign-in
+    lands before the deferred sign-out runs: the new session must survive."""
+    client, relay, acc, made = signed_out
+    await acc.sign_in(TOKEN)
+    acc.bridge_failed("401 from the current session", relay.backend)  # check would pass now
+    await acc.sign_in(TOKEN)                                           # ...but this lands first
+    await asyncio.sleep(0.05)
+    assert acc.signed_in and (tmp_path / "account.token").exists()
+
+
 async def test_qr_start_refused_when_signed_in(signed_out):
     client, relay, acc, made = signed_out
     await acc.sign_in(TOKEN)
