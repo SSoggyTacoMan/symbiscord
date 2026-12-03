@@ -6,9 +6,10 @@ Rectangle {
     id: pill
     property variant client
     property string mode: !client ? "online"
+                          : !client.signedIn ? "online"
                           : client.connState === "online" && !client.ready ? "discord"
                           : client.connState
-    property string label: mode === "connecting" ? "Reconnecting…"
+    property string label: mode === "connecting" ? (client && client.everOnline ? "Reconnecting…" : "Connecting…")
                          : mode === "offline" ? "Offline"
                          : mode === "auth" ? "Bad relay key"
                          : mode === "discord" ? "Discord reconnecting…"

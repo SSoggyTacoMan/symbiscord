@@ -664,6 +664,10 @@ test("4004: token deleted, signed out", () => {
     const b = d.run("GET", "/bootstrap").data;
     assert.equal(b.signed_in, false);
     assert.deepEqual(b.guilds, []);
+    // The login page must offer a retry, not sit on "done".
+    const login = d.run("GET", "/login").data;
+    assert.equal(login.qr.state, "failed");
+    assert.match(login.qr.error, /token/i);
     d.env.advance(60000);
     assert.equal(d.env.gwOpened.length, 1, "no reconnect");
 });
@@ -673,6 +677,7 @@ test("REST 401: token deleted, signed out", () => {
     const r = d.run("GET", "/messages?channel=" + GENERAL);
     assert.equal(r.status, 409);
     assert.equal(d.env.kv.token, undefined);
+    assert.equal(d.run("GET", "/login").data.qr.state, "failed", "login page can retry");
 });
 
 test("READY from another account wipes the cache and read markers", () => {

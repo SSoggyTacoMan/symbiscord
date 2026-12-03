@@ -1864,7 +1864,8 @@ function tokenRejected(reason) {
     if (!token) return;
     E.log("direct: signing out: " + reason);
     signOut(false);
-    qr.error = reason;
+    // Not "done": a rejected token must leave the login page usable, with the reason.
+    qrSet("failed", { error: reason });
 }
 
 // ==========================================================================
@@ -1946,6 +1947,7 @@ function qrBeat() {
 function raOpened() {}
 
 function raMessage(text) {
+    if (!qr.open) return;          // a frame queued after sign-in ended or mode changed
     var msg;
     try { msg = JSON.parse(text); } catch (e) { return; }
     var c = E.crypto;

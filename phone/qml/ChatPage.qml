@@ -14,9 +14,14 @@ Page {
 
     property string replyTo: ""
     property string replyAuthor: ""
+    property string replyText: ""
     property int newBelow: 0
     property bool atBottom: true
     property int menuIndex: -1
+    property string channelId: ""       // this page's draft key, kept across hops
+    property bool settingText: false    // programmatic composer updates: no typing ping
+    property bool appActive: Qt.application.active
+    onAppActiveChanged: if (!appActive) page.saveDraft()
 
     // Split-screen virtual keyboard (Belle): keep the composer above it.
     property int kbHeight: (typeof inputContext !== "undefined" && inputContext.visible) ? inputContext.height : 0
@@ -33,6 +38,7 @@ Page {
             MenuItem { text: "Reload channel"; onClicked: page.client.openChannel(page.client.currentChannel, true) }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Sign out of Discord"; onClicked: page.app.confirmSignOut() }
         }
     }
 
@@ -44,17 +50,29 @@ Page {
         property string nonce: ""
         property string sendState: ""
         property string when: ""
+        property string link: ""
+        property bool systemMsg: false
         MenuLayout {
             MenuItem { text: msgMenu.when; onClicked: {} }
             MenuItem {
                 text: "Reply"
-                visible: msgMenu.sendState === ""
-                onClicked: { page.replyTo = msgMenu.mid; page.replyAuthor = msgMenu.author; composer.forceActiveFocus(); }
+                visible: msgMenu.sendState === "" && !msgMenu.systemMsg
+                onClicked: {
+                    page.replyTo = msgMenu.mid;
+                    page.replyAuthor = msgMenu.author;
+                    page.replyText = msgMenu.body;
+                    composer.forceActiveFocus();
+                }
             }
-            MenuItem { text: "Copy text"; onClicked: page.app.copy(msgMenu.body) }
+            MenuItem { text: "Copy text"; visible: msgMenu.body !== ""; onClicked: page.app.copy(msgMenu.body) }
+            MenuItem {
+                text: "Open link"
+                visible: msgMenu.link !== ""
+                onClicked: Qt.openUrlExternally(msgMenu.link)
+            }
             MenuItem {
                 text: "Mention " + msgMenu.author
-                visible: msgMenu.sendState === ""
+                visible: msgMenu.sendState === "" && !msgMenu.systemMsg
                 onClicked: { composer.text = composer.text + "@" + msgMenu.author.replace(/\s/g, "") + " "; composer.forceActiveFocus(); }
             }
             MenuItem {
@@ -77,12 +95,25 @@ Page {
         msgMenu.mid = m.mid;
         msgMenu.nonce = m.nonce;
         msgMenu.sendState = m.sendState;
+        msgMenu.systemMsg = m.isSystem;
         msgMenu.when = m.sendState === "" ? "Sent " + U.fullTime(m.ts) : "Not sent yet";
+        var url = /https?:\/\/[^\s<>"']+/.exec(m.body);
+        msgMenu.link = url ? url[0].replace(/[.,;:!?)]+$/, "") : "";
         app.tap();
         msgMenu.open();
     }
 
-    function saveDraft() { client.setDraft(client.currentChannel, composer.text); }
+    function saveDraft() {
+        // After sign-out the drafts have been wiped on purpose; don't put this one back.
+        if (channelId === "" || !client || !client.signedIn) return;
+        client.setDraft(channelId, composer.text);
+    }
+
+    function setComposerText(t) {
+        page.settingText = true;
+        composer.text = t;
+        page.settingText = false;
+    }
 
     function hop(delta) {
         var cid = client.neighbor(delta);
@@ -90,15 +121,18 @@ Page {
         app.tap();
         saveDraft();
         replyTo = "";
+        replyText = "";
+        page.channelId = cid;
         client.openChannel(cid);
-        composer.text = client.draft(cid);
+        setComposerText(client.draft(cid));
     }
 
     function sendNow() {
         if (client.send(composer.text, replyTo)) {
             composer.text = "";
-            client.setDraft(client.currentChannel, "");
+            client.setDraft(page.channelId, "");
             replyTo = "";
+            replyText = "";
             app.tap();
         }
     }
@@ -124,16 +158,31 @@ Page {
         }
         onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
         onReloaded: page.jumpToEnd()
+        onChannelOpened: {
+            // Launch: the page exists before /bootstrap knows which channel to open.
+            if (page.channelId === cid || page.status !== PageStatus.Active) return;
+            page.saveDraft();
+            page.channelId = cid;
+            page.replyTo = "";
+            page.replyText = "";
+            setComposerText(page.client.draft(cid));
+            page.jumpToEnd();
+        }
     }
 
     // Second pass after layout settles (text wrapping is measured lazily).
     Timer { id: settle; interval: 60; onTriggered: { list.positionViewAtEnd(); page.updateAtBottom(); } }
 
-    Component.onCompleted: composer.text = client.draft(client.currentChannel)
+    Component.onCompleted: {
+        page.channelId = client ? client.currentChannel : "";
+        setComposerText(page.channelId !== "" ? client.draft(page.channelId) : "");
+        jumpToEnd();       // cached channels were filled before this page existed
+    }
     onStatusChanged: {
         if (!client) return;
         client.chatVisible = (status === PageStatus.Active);
         if (status === PageStatus.Active) client.scheduleRead();
+        else saveDraft();
     }
 
     Rectangle { anchors.fill: parent; color: T.bgChat }
@@ -281,13 +330,53 @@ Page {
         x: T.pad; y: header.height + 50
         width: parent.width - 2 * T.pad
         visible: page.client && page.client.loadingMessages
+                 && page.client.connState !== "offline" && page.client.connState !== "auth"
+    }
+
+    // Launch straight into a conversation while the relay/Discord is down: don't sit
+    // on a pulsing skeleton forever, say what is wrong and offer the fix.
+    Column {
+        visible: page.client && !page.client.bootstrapped
+                 && (page.client.connState === "offline" || page.client.connState === "auth")
+        anchors.centerIn: swiper
+        width: parent.width - 48
+        spacing: 12
+        Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: page.client && page.client.connState === "auth" ? "The relay rejected the key"
+                : page.client && page.client.direct ? "Can't reach Discord" : "Can't reach the relay"
+            color: platformStyle.colorNormalLight
+            font.pixelSize: T.fontLarge
+            font.bold: true
+        }
+        Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: page.client && page.client.connState === "auth" ? "Check RELAY_KEY in the relay's .env."
+                : "Retrying automatically."
+            color: platformStyle.colorNormalMid
+            font.pixelSize: T.fontSmall
+        }
+        Button { width: parent.width; text: "Retry now"; onClicked: page.client.start() }
+        Button { width: parent.width; text: "Connection settings"; onClicked: page.app.openSetup(false) }
     }
 
     Column {
-        visible: page.client && !page.client.loadingMessages && page.client.messageModel.count === 0
+        visible: page.client && page.client.bootstrapped && !page.client.loadingMessages
+                 && page.client.messageModel.count === 0
         anchors.centerIn: swiper
         spacing: 8
-        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "#"; color: platformStyle.colorNormalDark; font.pixelSize: 64; font.bold: true }
+        Text {
+            textFormat: Text.PlainText
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: page.client ? (page.client.currentChannelPrefix !== "" ? page.client.currentChannelPrefix : "@") : "#"
+            color: platformStyle.colorNormalDark; font.pixelSize: 64; font.bold: true
+        }
         Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "No messages yet"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontLarge; font.bold: true }
         Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "Say hi!"; color: platformStyle.colorNormalMid; font.pixelSize: T.fontNormal }
     }
@@ -335,6 +424,7 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left; anchors.right: cancelReply.left
                     text: "Replying to " + page.replyAuthor
+                          + (page.replyText !== "" ? ": " + page.replyText : "")
                     elide: Text.ElideRight
                     color: platformStyle.colorNormalMid; font.pixelSize: T.fontSmall
                 }
@@ -342,7 +432,7 @@ Page {
                     id: cancelReply
                     anchors.right: parent.right
                     width: 48; height: parent.height
-                    onClicked: page.replyTo = ""
+                    onClicked: { page.replyTo = ""; page.replyText = ""; }
                     Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: platformStyle.colorNormalMid; font.pixelSize: 26 }
                 }
             }
@@ -363,8 +453,9 @@ Page {
                     anchors.left: parent.left
                     anchors.right: sendBtn.left; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
+                    height: T.touch
                     placeholderText: "Message " + (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
-                    onTextChanged: if (text !== "" && page.client) page.client.composing()
+                    onTextChanged: if (!page.settingText && text !== "" && page.client) page.client.composing()
                     Keys.onReturnPressed: page.sendNow()
                     Keys.onEnterPressed: page.sendNow()
                 }
@@ -373,6 +464,7 @@ Page {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     width: 76
+                    height: T.touch
                     text: "Send"
                     enabled: U.trim(composer.text) !== ""
                     onClicked: page.sendNow()

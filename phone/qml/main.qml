@@ -15,6 +15,7 @@ PageStackWindow {
         onPing: app.mentioned(author, text, channelName, channelId)
         onNotice: app.toast(text)
         onSignInNeeded: app.openLogin()
+        onChannelGone: app.channelGone()
         // Signed in (QR approved on the other phone): leave the login page.
         onSignedInChanged: if (client.signedIn && pageStack.currentPage
                                && pageStack.currentPage.objectName === "login") app.goHome()
@@ -25,6 +26,20 @@ PageStackWindow {
     Loader { id: sound; source: "Sound.qml" }
 
     InfoBanner { id: banner }
+
+    // One sign-out dialog for every page: the action means the same thing everywhere.
+    QueryDialog {
+        id: signOutDialog
+        titleText: "Sign out?"
+        message: client.direct
+                 ? "This phone forgets your Discord token and Discord signs it out. To use Symbiscord again you sign in again."
+                 : "The relay forgets your Discord token. To use Symbiscord again you scan a new QR code."
+        acceptButtonText: "Sign out"
+        rejectButtonText: "Cancel"
+        onAccepted: client.signOut(function (ok) {
+            if (!ok) app.toast("Couldn't sign out. Try again.");
+        })
+    }
 
     // QML 1 has no clipboard API, but TextEdit can copy its own selection.
     TextEdit { id: clip; visible: false }
@@ -50,7 +65,11 @@ PageStackWindow {
         }
         if (sound.status === Loader.Ready) sound.item.ping();
         buzz();
-        toast(author + " in #" + channelName + ": " + text);
+        channelName = String(channelName || "");
+        var where = "";
+        if (channelName.charAt(0) === "#") where = " in " + channelName;
+        else if (channelName !== "" && channelName !== author) where = " in " + channelName;
+        toast(author + where + ": " + text);
     }
 
     function pages(extra) {
@@ -59,12 +78,21 @@ PageStackWindow {
         return p;
     }
     function openSetup(firstRun) { pageStack.push(Qt.resolvedUrl("SetupPage.qml"), pages({ firstRun: firstRun })); }
+    function confirmSignOut() { signOutDialog.open(); }
+    function channelGone() {
+        // The open conversation disappeared (deleted or access lost): go up a level.
+        if (!pageStack.currentPage || pageStack.currentPage.objectName !== "chat") return;
+        pageStack.pop();
+        toast("That channel is no longer available.");
+    }
     function openLogin() {
+        signOutDialog.close();
         if (pageStack.currentPage && pageStack.currentPage.objectName === "login") return;
         pageStack.clear();
         pageStack.push(Qt.resolvedUrl("LoginPage.qml"), pages({}), true);
     }
     function goHome() {
+        signOutDialog.close();
         pageStack.clear();
         pageStack.push(Qt.resolvedUrl("ServersPage.qml"), pages({}), true);
     }
@@ -73,7 +101,9 @@ PageStackWindow {
         pageStack.push(Qt.resolvedUrl("ChannelsPage.qml"), pages({}));
     }
     function openChat(cid) {
-        client.openChannel(cid);
+        // Re-opening the channel that is already current (after Back) reloads it:
+        // it may have failed to load, or be stale.
+        client.openChannel(cid, cid === client.currentChannel);
         pageStack.push(Qt.resolvedUrl("ChatPage.qml"), pages({}));
     }
 

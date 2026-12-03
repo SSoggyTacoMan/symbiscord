@@ -21,20 +21,9 @@ Page {
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
-            MenuItem { text: "Sign out of Discord"; onClicked: signOutDialog.open() }
+            MenuItem { text: "Sign out of Discord"; onClicked: page.app.confirmSignOut() }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
-    }
-
-    QueryDialog {
-        id: signOutDialog
-        titleText: "Sign out?"
-        message: page.client && page.client.direct
-                 ? "This phone forgets your Discord token and Discord signs it out. To use Symbiscord again you sign in again."
-                 : "The relay forgets your Discord token. To use Symbiscord again you scan a new QR code."
-        acceptButtonText: "Sign out"
-        rejectButtonText: "Cancel"
-        onAccepted: page.client.signOut(function (ok) { if (!ok) page.app.toast("Couldn't sign out. Try again."); })
     }
 
     Rectangle { anchors.fill: parent; color: T.bgChat }
@@ -134,12 +123,27 @@ Page {
 
     Text {
         textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-        visible: page.client && page.client.bootstrapped && page.client.guildModel.count === 0
+        visible: page.client && page.client.bootstrapped && page.client.ready
+                 && page.client.guildModel.count === 0
         anchors.centerIn: parent
         width: parent.width - 48
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         text: "No servers or DMs yet."
+        color: platformStyle.colorNormalMid
+        font.pixelSize: T.fontNormal
+    }
+
+    Text {
+        textFormat: Text.PlainText
+        visible: page.client && page.client.bootstrapped && !page.client.ready
+                 && page.client.guildModel.count === 0
+        anchors.centerIn: parent
+        width: parent.width - 48
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: page.client && page.client.connState === "online" ? "Loading your servers…"
+                                                               : "Waiting for the connection…"
         color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }

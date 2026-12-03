@@ -22,6 +22,10 @@ Page {
     property string error: ""
     property int expiresIn: 0
     property int autoRenewals: 0         // renew expired codes on our own a few times, then ask
+    property bool signingIn: false       // token sign-in request in flight
+    property bool gone: false
+
+    Component.onDestruction: page.gone = true
 
     tools: ToolBarLayout {
         ToolButton { iconSource: "toolbar-back"; onClicked: Qt.quit() }
@@ -39,7 +43,7 @@ Page {
     }
 
     function apply(d) {
-        if (!d) return;
+        if (!d || page.gone) return;
         if (d.signed_in) {                 // done: the relay switches over and says "tree"
             qrState = "done";
             client.start();
@@ -51,21 +55,44 @@ Page {
         scannedBy = q.user || "";
         error = q.error || "";
         expiresIn = q.expires_in || 0;
-        if (qrState === "idle") renew();
-        else if (qrState === "expired" && autoRenewals < 4 && status === PageStatus.Active) {
+        if (qrState === "idle" && !page.showToken) renew();
+        else if (qrState === "expired" && autoRenewals < 4 && !page.showToken && status === PageStatus.Active) {
             autoRenewals++;
             renew();
         }
     }
 
     function renew() {
+        showToken = false;                 // a fresh QR is now the active sign-in method
         qrState = "starting";
         client.startQr(apply);
     }
 
-    function poll() { client.loginStatus(apply); }
+    function poll() {
+        client.loginStatus(function (st, d) {
+            if (st !== 200) {
+                if (page.showToken) return;   // the token form reports its own failure
+                page.qrState = "failed";
+                page.error = st === 0
+                    ? (page.client.direct ? "Can't reach Discord." : "Can't reach the relay.")
+                    : st === 401 ? "The relay rejected the key." : "The relay answered with an error (" + st + ").";
+                return;
+            }
+            page.apply(d);
+        });
+    }
 
-    onStatusChanged: if (status === PageStatus.Active) { autoRenewals = 0; poll(); }
+    onStatusChanged: {
+        if (status !== PageStatus.Active) return;
+        autoRenewals = 0;
+        // Signed in while another page was on top (e.g. Connection settings): leave.
+        if (client && client.signedIn) {
+            qrState = "done";
+            app.goHome();
+            return;
+        }
+        poll();
+    }
 
     Timer {
         interval: 2000
@@ -96,6 +123,8 @@ Page {
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 300; height: 300
+                visible: !(page.direct && page.showToken)
+                         && page.qrState !== "failed" && page.qrState !== "expired" && page.qrState !== "cancelled"
                 color: page.qrState === "qr" ? "white" : T.bgRaised
                 Image {
                     id: qr
@@ -127,6 +156,7 @@ Page {
 
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+                visible: !(page.direct && page.showToken)
                 width: parent.width
                 wrapMode: Text.Wrap
                 color: page.qrState === "failed" ? T.red : platformStyle.colorNormalLight
@@ -147,6 +177,19 @@ Page {
                 text: "New QR code"
                 onClicked: { page.autoRenewals = 0; page.renew(); }
             }
+            Button {
+                width: parent.width
+                visible: page.direct && !page.showToken
+                         && (page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed")
+                text: "Sign in with a token"
+                onClicked: { page.showToken = true; tokenField.forceActiveFocus(); }
+            }
+            Button {
+                width: parent.width
+                visible: page.qrState === "failed"
+                text: "Connection settings"
+                onClicked: page.app.openSetup(false)
+            }
 
             // Direct mode's fallback when the QR route fails (a captcha, no second phone).
             Column {
@@ -158,16 +201,20 @@ Page {
                     width: parent.width
                     placeholderText: "Discord token"
                     echoMode: TextInput.PasswordEchoOnEdit
+                    enabled: !page.signingIn
                     inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 }
                 Button {
                     width: parent.width
                     height: T.touch
-                    text: "Sign in"
-                    enabled: tokenField.text !== ""
+                    text: page.signingIn ? "Signing in…" : "Sign in"
+                    enabled: !page.signingIn && tokenField.text !== ""
                     onClicked: {
                         page.tokenError = "";
+                        page.signingIn = true;
                         page.client.signInWithToken(tokenField.text, function (ok, why) {
+                            if (page.gone) return;
+                            page.signingIn = false;
                             if (ok) {
                                 tokenField.text = "";
                                 page.qrState = "done";
@@ -186,6 +233,11 @@ Page {
                     color: T.red
                     font.pixelSize: platformStyle.fontSizeSmall
                     text: page.tokenError
+                }
+                Button {
+                    width: parent.width
+                    text: "Use a QR code instead"
+                    onClicked: { page.autoRenewals = 0; page.renew(); }
                 }
             }
 

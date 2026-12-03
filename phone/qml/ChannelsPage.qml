@@ -20,6 +20,7 @@ Page {
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Sign out of Discord"; onClicked: page.app.confirmSignOut() }
         }
     }
 
@@ -94,6 +95,14 @@ Page {
     SectionScroller { listView: list }
 
     ScrollDecorator { flickableItem: list }
+
+    Skeleton {
+        x: platformStyle.paddingLarge; y: header.height + 18
+        width: parent.width - 2 * platformStyle.paddingLarge
+        avatars: false
+        visible: page.client && !page.client.bootstrapped
+                 && page.client.connState !== "offline" && page.client.connState !== "auth"
+    }
 
     Text {
         textFormat: Text.PlainText  // remote strings: never auto-detect rich text

@@ -121,7 +121,7 @@ Item {
             id: thumbImg
             visible: thumb !== ""
             width: visible ? Math.min(240, parent.width) : 0
-            height: visible ? (thumbW > 0 ? Math.round(width * Math.min(thumbH / thumbW, 1.4)) : 160) : 0
+            height: visible ? (thumbW > 0 && thumbH > 0 ? Math.round(width * Math.min(thumbH / thumbW, 1.4)) : 160) : 0
             source: thumb !== "" && client ? client.mediaUrl(thumb) : ""
             sourceSize.width: 240
             fillMode: Image.PreserveAspectFit

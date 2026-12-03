@@ -14,13 +14,27 @@ Page {
     property string result: ""
     property string choice: client && client.direct ? "direct" : "relay"
     property bool modeChanged: false
+    property bool gone: false
 
     orientationLock: PageOrientation.LockPortrait
+    Component.onDestruction: page.gone = true
+
+    // Start using the saved settings right away: the page may be popped during the
+    // short "Connected…" pause, and a deferred reconnect would be lost with it.
+    function connectNow() {
+        page.client.bootstrapped = false;
+        page.client.everOnline = false;
+        page.client.start();
+    }
 
     tools: ToolBarLayout {
         ToolButton {
             iconSource: "toolbar-back"
-            onClicked: page.firstRun ? Qt.quit() : pageStack.pop()
+            onClicked: {
+                if (page.firstRun) Qt.quit();
+                else if (page.modeChanged) page.app.goHome();  // stale pages belong to the old mode
+                else pageStack.pop();
+            }
         }
     }
 
@@ -89,8 +103,10 @@ Page {
                 enabled: !page.busy
                 text: page.client && page.client.direct ? "Keep direct mode" : "Use direct mode"
                 onClicked: {
+                    page.busy = true;
                     page.modeChanged = page.modeChanged || !page.client.direct;
                     page.client.setMode("direct");
+                    page.connectNow();
                     saveTimer.start();
                 }
             }
@@ -137,13 +153,16 @@ Page {
                     page.busy = true;
                     page.result = "";
                     page.client.testRelay(urlField.text, keyField.text, function (ok, msg) {
+                        if (page.gone || page.status !== PageStatus.Active) return;
                         page.busy = false;
                         page.okResult = ok;
                         page.result = msg;
                         if (ok) {
-                            page.modeChanged = page.client.direct;
+                            page.modeChanged = page.modeChanged || page.client.direct;
                             page.client.setMode("relay");
                             page.client.saveRelay(urlField.text, keyField.text);
+                            page.busy = true;          // no second test during the pause
+                            page.connectNow();
                             saveTimer.start();
                         }
                     });
@@ -167,12 +186,9 @@ Page {
         id: saveTimer
         interval: 700
         onTriggered: {
-            // A new mode means a new account's servers: start over from the top.
+            // connectNow() already started the new connection.
             if (page.firstRun || page.modeChanged) page.app.goHome();
             else pageStack.pop();
-            page.client.bootstrapped = false;
-            page.client.everOnline = false;
-            page.client.start();
         }
     }
 }

@@ -54,6 +54,8 @@ Item {
     signal appended(int count, bool mine)
     signal prepended(int count)
     signal reloaded()
+    signal channelOpened(string cid)
+    signal channelGone()
     signal ping(string author, string text, string channelName, string channelId)
     signal notice(string text)
     signal signInNeeded()
@@ -91,6 +93,9 @@ Item {
         relayUrl = setting("relayUrl", "");
         relayKey = setting("relayKey", "");
         native.setRelayUrl(relayUrl);   // the only host whose certificate may be pinned
+        // Drafts survive an app restart; they are cleared on sign-out.
+        var d = setting("drafts", "");
+        try { S.drafts = d ? (JSON.parse(d) || {}) : {}; } catch (e) { S.drafts = {}; }
     }
     function saveRelay(url, key) {
         url = U.trim(url);
@@ -123,12 +128,24 @@ Item {
         S.unread = {};
         S.cache = {};
         S.cacheOrder = [];
+        S.typing = {};
         S.outbox = [];
+        S.drafts = {};
+        setSetting("drafts", "");
         guildModel.clear();
         channelModel.clear();
         messageModel.clear();
         currentGuild = "";
+        currentGuildName = "";
         currentChannel = "";
+        currentChannelName = "";
+        currentChannelPrefix = "#";
+        currentTopic = "";
+        typingText = "";
+        rateNote = "";
+        loadingMessages = false;
+        loadingOlder = false;
+        moreBefore = false;
         pendingChannel = "";
         setSetting("lastChannel", "");
         epoch = "";
@@ -137,6 +154,8 @@ Item {
         everOnline = false;
         signedIn = true;
         connState = "idle";
+        connDetail = "";
+        backoffStep = 0;
         mode = m;
         setSetting("mode", m);
     }
@@ -167,7 +186,15 @@ Item {
     function request(method, path, body, cb, timeoutMs, baseOverride, keyOverride) {
         if (direct && !baseOverride) {
             if (directLoader.item) return directLoader.item.request(method, path, body, cb, timeoutMs);
-            cb(0, null);
+            // First direct-mode launch: the backend's Loader is still loading. Give it
+            // a moment instead of reporting a false connection failure.
+            var waiter = timerComponent.createObject(client, { interval: 100 });
+            waiter.triggered.connect(function () {
+                waiter.destroy();
+                if (direct && directLoader.item) directLoader.item.request(method, path, body, cb, timeoutMs);
+                else cb(0, null);
+            });
+            waiter.start();
             return null;
         }
         var xhr = new XMLHttpRequest();
@@ -233,7 +260,10 @@ Item {
     // Discord sign-in. Relay mode: the token stays on the relay; the phone only shows
     // the QR. Direct mode: the phone signs in itself and keeps the token.
     // ======================================================================
-    function loginStatus(cb) { request("GET", "/login", null, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
+    // cb(status, data): the login page needs the status to show relay/Discord errors.
+    function loginStatus(cb) {
+        request("GET", "/login", null, function (st, d) { cb(st, d); }, 10000);
+    }
     function startQr(cb) { request("POST", "/login/qr", {}, function (st, d) { cb(st === 200 ? d : null); }, 10000); }
     function qrUrl(serial) {
         if (direct) return "image://symbiscord/qr/" + serial;
@@ -242,12 +272,33 @@ Item {
     // Direct mode only. cb(ok, message)
     function signInWithToken(token, cb) {
         request("POST", "/login/token", { token: token }, function (st, d) {
-            cb(st === 200, st === 200 ? "" : (d && d.detail ? d.detail : "Sign-in failed (" + st + ")."));
+            if (st === 200) return cb(true, "");
+            if (st === 0) return cb(false, "Can't reach Discord. Check the connection.");
+            cb(false, d && d.detail ? d.detail : "Sign-in failed (" + st + ").");
         }, 10000);
     }
     function signOut(cb) {
         request("POST", "/logout", { confirm: "yes" }, function (st, d) {
-            if (st === 200) bootstrap(null);
+            if (st === 200) {
+                // Leave the old account's screens at once, even if bootstrap is slow.
+                connGen++;          // a bootstrap from before the logout must not win
+                pollGen++;
+                if (S.pollXhr) {
+                    try { S.pollXhr.abort(); } catch (e) {}
+                    S.pollXhr = null;
+                }
+                reconnectTimer.stop();
+                backoffStep = 0;
+                ready = false;
+                everOnline = false;
+                signedIn = false;
+                S.outbox = [];
+                S.drafts = {};
+                setSetting("drafts", "");
+                outboxGen++;
+                signInNeeded();
+                bootstrap(null);
+            }
             if (cb) cb(st === 200);
         }, 15000);
     }
@@ -256,6 +307,12 @@ Item {
     // Startup / bootstrap
     // ======================================================================
     function start() {
+        connGen++;              // a newer connection attempt supersedes older replies
+        pollGen++;              // and stop the old long-poll from delivering stale events
+        if (S.pollXhr) {
+            try { S.pollXhr.abort(); } catch (e) {}
+            S.pollXhr = null;
+        }
         connState = "connecting";
         bootstrap(function (ok) {
             if (ok) restartPoll();
@@ -282,21 +339,36 @@ Item {
         seq = d.seq;
         ready = d.ready;
         meName = d.me ? d.me.name : "";
-        var wasSignedIn = signedIn;
         signedIn = d.signed_in !== false;
         if (!signedIn) {
             S.guilds = [];
             S.channels = {};
             S.order = {};
+            S.unread = {};
             S.cache = {};
             S.cacheOrder = [];
+            S.typing = {};
+            S.drafts = {};
+            S.outbox = [];
+            setSetting("drafts", "");           // the next account must not see these
+            outboxGen++;                        // pending 429 retries belong to no one
             guildModel.clear();
             channelModel.clear();
             messageModel.clear();
             currentGuild = "";
+            currentGuildName = "";
             currentChannel = "";
-            pendingChannel = "";
+            currentChannelName = "";
+            currentChannelPrefix = "#";
+            currentTopic = "";
+            typingText = "";
+            rateNote = "";
             loadingMessages = false;
+            loadingOlder = false;
+            moreBefore = false;
+            pendingChannel = "";
+            ready = false;
+            everOnline = false;
             setSetting("lastChannel", "");      // the next account won't have it
             bootstrapped = true;
             signInNeeded();
@@ -305,6 +377,7 @@ Item {
         S.guilds = d.guilds;
         S.channels = {};
         S.order = {};
+        S.unread = {};
         for (var i = 0; i < d.guilds.length; i++) {
             var g = d.guilds[i];
             S.order[g.id] = [];
@@ -318,12 +391,28 @@ Item {
         }
         rebuildGuildModel();
         if (currentGuild !== "") openGuild(currentGuild);
+        var currentGone = currentChannel !== "" && !S.channels[currentChannel];
+        if (currentGone) {
+            // The open channel was deleted, or we lost access to it.
+            currentChannel = "";
+            currentChannelName = "";
+            currentChannelPrefix = "#";
+            currentTopic = "";
+            messageModel.clear();
+            loadingMessages = false;
+            loadingOlder = false;
+            moreBefore = false;
+        }
         bootstrapped = true;
+        if (currentGone) channelGone();
         if (pendingChannel !== "") {           // app launch: resume the last channel
             var p = pendingChannel;
             pendingChannel = "";
             if (S.channels[p]) openChannel(p);
-            else loadingMessages = false;
+            else {
+                loadingMessages = false;
+                channelGone();
+            }
         }
     }
 
@@ -385,7 +474,13 @@ Item {
         connDetail = "";
         everOnline = true;
         backoffStep = 0;
-        if (wasDown) flushOutbox();
+        if (wasDown) {
+            flushOutbox();
+            scheduleRead();     // a read that failed while offline goes through now
+            // A channel opened while offline has no page yet: load it now.
+            if (currentChannel !== "" && messageModel.count === 0 && !loadingMessages)
+                openChannel(currentChannel, true);
+        }
     }
 
     function failConnection(status) {
@@ -461,8 +556,10 @@ Item {
                     appendMessages([e.message]);
                 }
             } else if (e.type === "edit") {
+                updateCached(e.channel, e.message);
                 if (e.channel === currentChannel) applyEdit(e.message);
             } else if (e.type === "del") {
+                removeCached(e.channel, e.id);
                 if (e.channel === currentChannel) removeMessage(e.id);
             } else if (e.type === "typing") {
                 if (e.channel === currentChannel) {
@@ -502,7 +599,15 @@ Item {
                 }
             }
         }
-        if (e.ping) ping(e.ping.author, e.ping.text, e.ping.channel_name, e.channel);
+        if (e.ping) {
+            var pch = S.channels[e.channel];
+            var pname = String(e.ping.channel_name || "");
+            if (pch && (pch.kind === "dm" || pch.kind === "group")) {
+                ping(e.ping.author, e.ping.text, pname, e.channel);   // no "#" in DMs
+            } else {
+                ping(e.ping.author, e.ping.text, "#" + pname, e.channel);
+            }
+        }
     }
 
     function updateTyping() {
@@ -524,13 +629,33 @@ Item {
     // ======================================================================
     function addToCache(cid, msgs) {
         var arr = S.cache[cid] || [];
-        for (var i = 0; i < msgs.length; i++) arr.push(msgs[i]);
+        for (var i = 0; i < msgs.length; i++) {
+            var replaced = false;
+            for (var j = arr.length - 1; j >= 0; j--)
+                if (String(arr[j].id) === String(msgs[i].id)) { arr[j] = msgs[i]; replaced = true; break; }
+            if (!replaced) arr.push(msgs[i]);
+        }
         if (arr.length > 60) arr = arr.slice(arr.length - 60);
         S.cache[cid] = arr;
         var idx = S.cacheOrder.indexOf(cid);
         if (idx >= 0) S.cacheOrder.splice(idx, 1);
         S.cacheOrder.push(cid);
         while (S.cacheOrder.length > 6) delete S.cache[S.cacheOrder.shift()];
+    }
+
+    // Keep the cached copy in step with edits/deletes: switching away and back must
+    // never show the old text or a deleted message again.
+    function updateCached(cid, m) {
+        var arr = S.cache[cid];
+        if (!arr) return;
+        for (var i = 0; i < arr.length; i++)
+            if (String(arr[i].id) === String(m.id)) { arr[i] = m; return; }
+    }
+    function removeCached(cid, id) {
+        var arr = S.cache[cid];
+        if (!arr) return;
+        for (var i = 0; i < arr.length; i++)
+            if (String(arr[i].id) === String(id)) { arr.splice(i, 1); return; }
     }
 
     function decorate(item, prev) {
@@ -625,6 +750,7 @@ Item {
         for (var j = 0; j < S.outbox.length; j++)
             if (S.outbox[j].channel === currentChannel) appendPending(S.outbox[j], S.outbox[j].state || "queued", "");
         reloaded();
+        scheduleRead();     // opening a channel clears its unread state without a scroll
     }
 
     function openChannel(cid, force) {
@@ -644,14 +770,19 @@ Item {
         setSetting("lastGuildName", currentGuildName);
         setSetting("lastChannelName", c.name);
         setSetting("lastChannelPrefix", currentChannelPrefix);
+        channelOpened(cid);
 
         var cached = S.cache[cid];
         if (cached && cached.length && !force) {
+            loadingMessages = false;
+            loadingOlder = false;
             fillModel(cached);                 // instant: show what we had...
             moreBefore = true;
             fetchNewer();                      // ...then catch up quietly
         } else {
             messageModel.clear();
+            moreBefore = false;
+            loadingOlder = false;
             loadingMessages = true;
             var gen = cid;
             request("GET", "/messages?channel=" + cid + "&limit=50", null, function (status, d) {
@@ -701,8 +832,9 @@ Item {
         loadingOlder = true;
         var cid = currentChannel;
         request("GET", "/messages?channel=" + cid + "&before=" + first.mid + "&limit=40", null, function (status, d) {
+            if (client.currentChannel !== cid) return;   // switched away while loading
             client.loadingOlder = false;
-            if (status !== 200 || !d || client.currentChannel !== cid) return;
+            if (status !== 200 || !d) return;
             client.moreBefore = !!d.more_before;
             var msgs = d.messages;
             if (!msgs.length) return;
@@ -741,6 +873,7 @@ Item {
     onAppActiveChanged: scheduleRead()
     onChatVisibleChanged: scheduleRead()
     function markRead() {
+        if (currentChannel === "") return;
         var u = S.unread[currentChannel];
         if (u && !u.has_unread && u.unread === 0) return;
         request("POST", "/read", { channel: currentChannel }, function () {}, 10000);
@@ -846,5 +979,21 @@ Item {
     }
 
     function draft(cid) { return S.drafts[cid] || ""; }
-    function setDraft(cid, text) { S.drafts[cid] = text; }
+    function setDraft(cid, text) {
+        if (cid === "") return;
+        text = String(text);
+        if (text.length > 4000) text = text.substring(0, 4000);
+        S.drafts[cid] = text;
+        saveDrafts();
+    }
+    // Keep the most recent 30 non-empty drafts; the settings DB is small and shared.
+    function saveDrafts() {
+        var out = {}, n = 0;
+        for (var k in S.drafts) {
+            if (!S.drafts[k]) continue;
+            out[k] = S.drafts[k];
+            if (++n >= 30) break;
+        }
+        setSetting("drafts", JSON.stringify(out));
+    }
 }
