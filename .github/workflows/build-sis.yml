@@ -9,7 +9,11 @@
 # Docker image (a Wine prefix with the SDK installed). The workflow does not run that
 # image: it downloads its one layer by digest, checks the layer's sha256 against that
 # digest (so the files can't change under us), and copies the SDK out of it.
-# Read-only repo token, throwaway runner, no secrets involved.
+#
+# Unlike the old Docker build, the toolchain runs directly on the runner, with network.
+# Accepted because nothing here is secret: no secrets are used, the repo token is
+# read-only and not persisted, and the runner is thrown away. What the toolchain could
+# do (tamper with the .sis) it could do inside a container too.
 name: Build .sis
 
 on:

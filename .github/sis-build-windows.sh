@@ -24,9 +24,6 @@ rm -rf "$WORK/build"
 cp -f "$TOOL"/regen.bat "$TOOL"/sbsbuild.bat "$TOOL"/sispack.bat "$WORK/"
 sed -i 's/\r*$/\r/' "$WORK"/*.bat
 cp -f "$TOOL"/devices.xml "$SDK/devices.xml"
-for common in "/c/Program Files/Common Files/Symbian" "/c/Program Files (x86)/Common Files/Symbian"; do
-    mkdir -p "$common" && cp -f "$TOOL"/devices.xml "$common/devices.xml"
-done
 echo "------ devices.xml ------"; cat "$TOOL/devices.xml"
 echo "------ env.bat ------"; cat "$SDK/env.bat" 2>/dev/null || echo "(no env.bat)"
 echo "------ perl ------"; command -v perl && perl -v | head -2

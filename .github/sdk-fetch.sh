@@ -18,10 +18,15 @@ got="sha256:$(sha256sum "$TAR" | cut -d' ' -f1)"
 [ "$got" = "$SDK_LAYER" ] || { echo "::error::layer digest mismatch: $got"; exit 1; }
 
 # Only C:\QtSDK (it carries its own Perl, Python, sbs, GCCE) and the image's .bat stages.
-# Skips Wine itself and the dosdevices symlinks Windows can't make.
+# The layer is pinned by the sha256 above; its extracted part was checked once and holds
+# no symlinks, hardlinks or ".." paths (GNU tar also refuses those by default). The check
+# after extraction keeps that true if the pin ever changes.
 echo "==> extracting"
 mkdir -p /c/img
-tar -xzf "$TAR" -C /c/img --wildcards 'opt/wine/drive_c/QtSDK/*' 'opt/toolchain/*'
+tar -xzf "$TAR" -C /c/img --no-same-owner --no-same-permissions \
+    --wildcards 'opt/wine/drive_c/QtSDK/*' 'opt/toolchain/*'
+links=$(find /c/img -type l | head -5)
+[ -z "$links" ] || { echo "::error::layer contains links: $links"; exit 1; }
 rm -f "$TAR"
 mv /c/img/opt/wine/drive_c/QtSDK /c/QtSDK
 du -sh /c/QtSDK
