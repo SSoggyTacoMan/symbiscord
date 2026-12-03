@@ -25,29 +25,9 @@ Page {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: T.bgList }
+    Rectangle { anchors.fill: parent; color: T.bgChat }
 
-    Rectangle {
-        id: header
-        width: parent.width
-        height: T.touch
-        color: T.bgChrome
-        z: 2
-        Text {
-            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-            anchors.left: parent.left; anchors.leftMargin: 16
-            anchors.verticalCenter: parent.verticalCenter
-            text: "Servers"
-            color: T.textStrong
-            font.pixelSize: T.fontLarge
-            font.bold: true
-        }
-        StatusPill {
-            client: page.client
-            anchors.right: parent.right; anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-        }
-    }
+    PageHeader { id: header; title: "Servers"; client: page.client }
 
     ListView {
         id: list
@@ -58,13 +38,16 @@ Page {
         model: page.client ? page.client.guildModel : null
         cacheBuffer: 400
 
-        delegate: Item {
-            width: list.width
-            height: 68
-            Rectangle { anchors.fill: parent; color: ma.pressed ? T.bgPressed : "transparent" }
+        // Native Belle row: themed press highlight, separator, drill-down arrow.
+        delegate: ListItem {
+            id: item
+            height: Math.max(implicitHeight, 64)
+            subItemIndicator: true
+            onClicked: page.app.openGuild(gid)
+
             Image {
                 id: icon
-                x: 16
+                anchors.left: item.paddingItem.left
                 anchors.verticalCenter: parent.verticalCenter
                 width: 48; height: 48
                 sourceSize.width: 48; sourceSize.height: 48
@@ -73,40 +56,34 @@ Page {
                 smooth: false
                 Rectangle { anchors.fill: parent; radius: 24; color: T.skeleton; visible: icon.status !== Image.Ready }
             }
-            // Discord-style unread notch on the left edge.
-            Rectangle {
-                visible: hasUnread
-                x: 0; width: 4; height: mentions > 0 ? 24 : 10; radius: 2
-                anchors.verticalCenter: parent.verticalCenter
-                color: T.textStrong
-            }
-            Text {
+            ListItemText {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-                anchors.left: icon.right; anchors.leftMargin: 14
-                anchors.right: badge.left; anchors.rightMargin: 10
+                role: "Title"
+                anchors.left: icon.right; anchors.leftMargin: platformStyle.paddingLarge
+                anchors.right: badge.left; anchors.rightMargin: platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 text: name
-                elide: Text.ElideRight
-                color: hasUnread ? T.textStrong : T.text
-                font.pixelSize: T.fontNormal
-                font.bold: hasUnread
+                // Unread servers in the full light colour, read ones a step back.
+                // No `mode` passed: ListItemText would overwrite this binding on press.
+                color: item.mode === "pressed" ? platformStyle.colorPressed
+                     : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
             }
             Badge {
                 id: badge
-                anchors.right: parent.right; anchors.rightMargin: 16
+                // Leave room for the drill-down arrow ListItem draws on the right.
+                anchors.right: item.paddingItem.right; anchors.rightMargin: platformStyle.graphicSizeSmall + platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 mentions: model.mentions
-                unread: false
+                unread: model.hasUnread && model.mentions === 0
             }
-            MouseArea { id: ma; anchors.fill: parent; onClicked: page.app.openGuild(gid) }
         }
     }
 
     ScrollDecorator { flickableItem: list }
 
     Skeleton {
-        x: 16; y: header.height + 18
-        width: parent.width - 32
+        x: platformStyle.paddingLarge; y: header.height + 18
+        width: parent.width - 2 * platformStyle.paddingLarge
         visible: page.client && !page.client.bootstrapped && page.client.connState !== "offline" && page.client.connState !== "auth"
     }
 
@@ -122,7 +99,7 @@ Page {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: page.client && page.client.connState === "auth" ? "The relay rejected the key" : "Can't reach the relay"
-            color: T.textStrong
+            color: platformStyle.colorNormalLight
             font.pixelSize: T.fontLarge
             font.bold: true
         }
@@ -134,7 +111,7 @@ Page {
             text: page.client ? (page.client.connState === "auth"
                     ? "Check RELAY_KEY in the relay's .env."
                     : page.client.relayUrl + "\nIs the relay running, and is the phone on the same WLAN? Retrying automatically.") : ""
-            color: T.textDim
+            color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
         Button { width: parent.width; text: "Retry now"; onClicked: page.client.start() }
@@ -149,7 +126,7 @@ Page {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         text: "The bot isn't in any servers yet.\nInvite it with the link from the relay README."
-        color: T.textDim
+        color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }
 }

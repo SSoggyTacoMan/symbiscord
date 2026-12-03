@@ -20,7 +20,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 log = logging.getLogger("symrelay.media")
 
-BG = (49, 51, 56)  # matches the QML theme's chat background (#313338)
+BG = (0, 0, 0)  # matches the QML theme's chat background (bgChat, true black)
 MAX_FETCH = 8 * 1024 * 1024
 MIN_SIZE, MAX_SIZE = 16, 360
 PALETTE = [(88, 101, 242), (59, 165, 92), (250, 166, 26), (237, 66, 69), (235, 69, 158), (69, 168, 237)]

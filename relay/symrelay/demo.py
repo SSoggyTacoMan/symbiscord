@@ -52,9 +52,19 @@ LINES = [
 REPLIES = ["nice", "haha same", "agreed", "wait really?", "\U0001f44d", "on it", "sending from a Symbian phone?? legend"]
 
 
+_last_snowflake = 0
+
+
 def snowflake(ts: float | None = None) -> int:
+    """Discord-shaped id. Like real snowflakes, ids made for "now" only ever grow
+    (Discord's low bits hold an increment, not noise); unread counts depend on it."""
+    global _last_snowflake
     ms = int((ts if ts is not None else time.time()) * 1000)
-    return ((ms - DISCORD_EPOCH_MS) << 22) | random.randint(0, (1 << 22) - 1)
+    sf = ((ms - DISCORD_EPOCH_MS) << 22) | random.randint(0, (1 << 12) - 1)
+    if ts is None:
+        sf = max(sf, _last_snowflake + 1)
+        _last_snowflake = sf
+    return sf
 
 
 class DemoBackend:

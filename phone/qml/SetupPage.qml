@@ -21,7 +21,7 @@ Page {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: T.bgList }
+    Rectangle { anchors.fill: parent; color: T.bgChat }
 
     Flickable {
         anchors.fill: parent
@@ -37,7 +37,7 @@ Page {
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 text: "Symbiscord"
-                color: T.textStrong
+                color: platformStyle.colorNormalLight
                 font.pixelSize: 30
                 font.bold: true
             }
@@ -45,12 +45,12 @@ Page {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 width: parent.width
                 wrapMode: Text.Wrap
-                color: T.textDim
+                color: platformStyle.colorNormalMid
                 font.pixelSize: T.fontSmall
                 text: "Enter your relay's address and key, for example https://1.2.3.4:8443. The first connection remembers the relay's certificate; after that, only that relay is trusted."
             }
 
-            Text { textFormat: Text.PlainText; text: "Relay address"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: "Relay address"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: urlField
                 width: parent.width
@@ -59,7 +59,7 @@ Page {
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             }
 
-            Text { textFormat: Text.PlainText; text: "Relay key"; color: T.text; font.pixelSize: T.fontSmall; font.bold: true }
+            Text { textFormat: Text.PlainText; text: "Relay key"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
             TextField {
                 id: keyField
                 width: parent.width

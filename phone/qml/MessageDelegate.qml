@@ -22,12 +22,12 @@ Item {
         width: parent.width
         height: day !== "" ? 36 : 0
         visible: day !== ""
-        Rectangle { anchors.verticalCenter: parent.verticalCenter; x: T.pad; width: parent.width - 2 * T.pad; height: 1; color: "#3f4147" }
+        Rectangle { anchors.verticalCenter: parent.verticalCenter; x: T.pad; width: parent.width - 2 * T.pad; height: 1; color: T.line }
         Rectangle {
             anchors.centerIn: parent
             width: dayText.paintedWidth + 16; height: 22
             color: T.bgChat
-            Text { textFormat: Text.PlainText; id: dayText; anchors.centerIn: parent; text: day; color: T.textDim; font.pixelSize: T.fontTiny; font.bold: true }
+            Text { textFormat: Text.PlainText; id: dayText; anchors.centerIn: parent; text: day; color: platformStyle.colorNormalMid; font.pixelSize: T.fontTiny; font.bold: true }
         }
     }
 
@@ -71,7 +71,7 @@ Item {
                 width: Math.min(implicitWidth, parent.width - timeText.width - botTag.width - 16)
                 text: author
                 elide: Text.ElideRight
-                color: authorColor !== "" ? authorColor : T.textStrong
+                color: authorColor !== "" ? authorColor : platformStyle.colorNormalLight
                 font.pixelSize: T.fontNormal
                 font.bold: true
             }
@@ -90,7 +90,7 @@ Item {
                 anchors.left: botTag.right; anchors.leftMargin: 8
                 anchors.baseline: nameText.baseline
                 text: U.clock(ts)
-                color: T.textFaint
+                color: platformStyle.colorNormalDark
                 font.pixelSize: T.fontTiny
             }
         }
@@ -101,7 +101,7 @@ Item {
             width: parent.width
             text: "↳ " + replyAuthor + ": " + replyText
             elide: Text.ElideRight
-            color: T.textDim
+            color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
 
@@ -111,7 +111,7 @@ Item {
             text: bodyHtml + (edited ? ' <font color="#6d6f78">(edited)</font>' : "")
             textFormat: Text.StyledText
             wrapMode: Text.Wrap
-            color: isSystem ? T.textDim : T.text
+            color: isSystem ? platformStyle.colorNormalMid : platformStyle.colorNormalLight
             font.pixelSize: T.fontNormal
             font.italic: isSystem
             opacity: sendState !== "" ? 0.55 : 1
@@ -144,15 +144,15 @@ Item {
             visible: embedTitle !== "" || embedText !== ""
             width: parent.width
             height: visible ? embedCol.height + 12 : 0
-            Rectangle { anchors.fill: parent; color: "#2b2d31"; radius: 3 }
+            Rectangle { anchors.fill: parent; color: T.bgRaised; radius: 3 }
             Rectangle { width: 4; height: parent.height; color: embedColor !== "" ? embedColor : T.accent }
             Column {
                 id: embedCol
                 x: 12; y: 6
                 width: parent.width - 20
                 spacing: 2
-                Text { textFormat: Text.PlainText; visible: embedTitle !== ""; width: parent.width; text: embedTitle; color: T.textStrong; font.bold: true; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
-                Text { textFormat: Text.PlainText; visible: embedText !== ""; width: parent.width; text: embedText; color: T.text; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
+                Text { textFormat: Text.PlainText; visible: embedTitle !== ""; width: parent.width; text: embedTitle; color: platformStyle.colorNormalLight; font.bold: true; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
+                Text { textFormat: Text.PlainText; visible: embedText !== ""; width: parent.width; text: embedText; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; wrapMode: Text.Wrap }
             }
         }
 
@@ -161,7 +161,7 @@ Item {
             visible: sendState !== ""
             width: parent.width
             text: sendState === "sending" ? "Sending…" : sendNote
-            color: sendState === "failed" ? T.red : T.textDim
+            color: sendState === "failed" ? T.red : platformStyle.colorNormalMid
             font.pixelSize: T.fontTiny
             wrapMode: Text.Wrap
         }

@@ -23,31 +23,12 @@ Page {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: T.bgList }
+    Rectangle { anchors.fill: parent; color: T.bgChat }
 
-    Rectangle {
+    PageHeader {
         id: header
-        width: parent.width
-        height: T.touch
-        color: T.bgChrome
-        z: 2
-        Text {
-            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-            anchors.left: parent.left; anchors.leftMargin: 16
-            anchors.right: pill.left; anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: page.client ? page.client.currentGuildName : ""
-            elide: Text.ElideRight
-            color: T.textStrong
-            font.pixelSize: T.fontLarge
-            font.bold: true
-        }
-        StatusPill {
-            id: pill
-            client: page.client
-            anchors.right: parent.right; anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-        }
+        title: page.client ? page.client.currentGuildName : ""
+        client: page.client
     }
 
     ListView {
@@ -59,62 +40,58 @@ Page {
         model: page.client ? page.client.channelModel : null
         cacheBuffer: 400
 
+        // Categories as native Belle list headings (right-aligned, themed strip).
         section.property: "category"
         section.delegate: Item {
             width: list.width
-            height: section !== "" ? 40 : 8
-            Text {
-                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+            height: section !== "" ? heading.height : 0
+            ListHeading {
+                id: heading
                 visible: section !== ""
-                x: 16
-                anchors.bottom: parent.bottom; anchors.bottomMargin: 6
-                text: section.toUpperCase()
-                color: T.textDim
-                font.pixelSize: T.fontTiny
-                font.bold: true
+                ListItemText {
+                    textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+                    anchors.fill: parent.paddingItem
+                    role: "Heading"
+                    text: section
+                }
             }
         }
 
-        delegate: Item {
-            width: list.width
-            height: T.touch
-            Rectangle { anchors.fill: parent; color: ma.pressed ? T.bgPressed : "transparent" }
-            Rectangle {
-                visible: hasUnread
-                x: 0; width: 4; height: 10; radius: 2
-                anchors.verticalCenter: parent.verticalCenter
-                color: T.textStrong
-            }
-            Text {
-                textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+        delegate: ListItem {
+            id: item
+            onClicked: page.app.openChat(cid)
+
+            ListItemText {
                 id: hash
-                x: 16
+                role: "Title"
+                anchors.left: item.paddingItem.left
                 anchors.verticalCenter: parent.verticalCenter
                 text: "#"
-                color: T.textFaint
-                font.pixelSize: T.fontLarge
+                color: item.mode === "pressed" ? platformStyle.colorPressed : platformStyle.colorNormalDark
             }
-            Text {
+            ListItemText {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-                anchors.left: hash.right; anchors.leftMargin: 8
-                anchors.right: badge.left; anchors.rightMargin: 10
+                role: "Title"
+                anchors.left: hash.right; anchors.leftMargin: platformStyle.paddingSmall
+                anchors.right: badge.left; anchors.rightMargin: platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 text: name
-                elide: Text.ElideRight
-                color: hasUnread ? T.textStrong : T.textDim
-                font.pixelSize: T.fontNormal
-                font.bold: hasUnread
+                // No `mode` passed: ListItemText would overwrite this binding on press.
+                color: item.mode === "pressed" ? platformStyle.colorPressed
+                     : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
             }
             Badge {
                 id: badge
-                anchors.right: parent.right; anchors.rightMargin: 16
+                anchors.right: item.paddingItem.right
                 anchors.verticalCenter: parent.verticalCenter
                 mentions: model.mentions
-                unread: false
+                unread: model.hasUnread && model.mentions === 0
             }
-            MouseArea { id: ma; anchors.fill: parent; onClicked: page.app.openChat(cid) }
         }
     }
+
+    // Belle's fast-scroll: drag the right edge to jump between categories.
+    SectionScroller { listView: list }
 
     ScrollDecorator { flickableItem: list }
 
@@ -126,7 +103,7 @@ Page {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         text: "No channels the bot can read here.\nCheck its View Channel permission."
-        color: T.textDim
+        color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }
 }

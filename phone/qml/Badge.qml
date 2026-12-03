@@ -13,7 +13,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: height / 2
-        color: mentions > 0 ? T.red : T.textStrong
+        color: mentions > 0 ? T.red : platformStyle.colorNormalLight
         smooth: true
     }
     Text {

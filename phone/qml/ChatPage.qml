@@ -143,14 +143,15 @@ Page {
         id: header
         width: parent.width
         height: 60
-        color: T.bgChrome
+        color: T.bgChat
         z: 3
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: T.line }
 
         MouseArea {
             id: prevArea
             width: 48; height: parent.height
             onClicked: page.hop(-1)
-            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "‹"; color: prevArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "‹"; color: prevArea.pressed ? platformStyle.colorNormalLight : platformStyle.colorNormalDark; font.pixelSize: 34 }
         }
         Column {
             anchors.left: prevArea.right
@@ -163,7 +164,7 @@ Page {
                 horizontalAlignment: Text.AlignHCenter
                 text: "#" + (page.client ? page.client.currentChannelName : "")
                 elide: Text.ElideRight
-                color: T.textStrong
+                color: platformStyle.colorNormalLight
                 font.pixelSize: T.fontLarge
                 font.bold: true
             }
@@ -175,7 +176,7 @@ Page {
                 text: !page.client ? "" : typing ? page.client.typingText
                       : page.client.currentTopic !== "" ? page.client.currentTopic : page.client.currentGuildName
                 elide: Text.ElideRight
-                color: typing ? T.link : T.textDim
+                color: typing ? T.link : platformStyle.colorNormalMid
                 font.pixelSize: T.fontTiny
                 font.italic: typing
             }
@@ -185,7 +186,7 @@ Page {
             anchors.right: parent.right
             width: 48; height: parent.height
             onClicked: page.hop(1)
-            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "›"; color: nextArea.pressed ? T.textStrong : T.textFaint; font.pixelSize: 34 }
+            Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "›"; color: nextArea.pressed ? platformStyle.colorNormalLight : platformStyle.colorNormalDark; font.pixelSize: 34 }
         }
     }
 
@@ -243,7 +244,7 @@ Page {
                     visible: page.client && !page.client.moreBefore && page.client.messageModel.count > 0
                     anchors.centerIn: parent
                     text: "This is the start of #" + (page.client ? page.client.currentChannelName : "")
-                    color: T.textDim
+                    color: platformStyle.colorNormalMid
                     font.pixelSize: T.fontSmall
                 }
             }
@@ -264,7 +265,7 @@ Page {
         opacity: Math.min(1, -swiper.contentX / 80)
         visible: opacity > 0
         text: "‹ prev"
-        color: T.textStrong; font.pixelSize: T.fontSmall; font.bold: true
+        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
     }
     Text {
         textFormat: Text.PlainText  // remote strings: never auto-detect rich text
@@ -273,7 +274,7 @@ Page {
         opacity: Math.min(1, swiper.contentX / 80)
         visible: opacity > 0
         text: "next ›"
-        color: T.textStrong; font.pixelSize: T.fontSmall; font.bold: true
+        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
     }
 
     Skeleton {
@@ -286,9 +287,9 @@ Page {
         visible: page.client && !page.client.loadingMessages && page.client.messageModel.count === 0
         anchors.centerIn: swiper
         spacing: 8
-        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "#"; color: T.textFaint; font.pixelSize: 64; font.bold: true }
-        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "No messages yet"; color: T.textStrong; font.pixelSize: T.fontLarge; font.bold: true }
-        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "Say hi!"; color: T.textDim; font.pixelSize: T.fontNormal }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "#"; color: platformStyle.colorNormalDark; font.pixelSize: 64; font.bold: true }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "No messages yet"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontLarge; font.bold: true }
+        Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; text: "Say hi!"; color: platformStyle.colorNormalMid; font.pixelSize: T.fontNormal }
     }
 
     // "N new messages" jump pill when scrolled up and history advances.
@@ -316,7 +317,8 @@ Page {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: page.kbHeight
         height: composerCol.height + 12
-        color: T.bgChrome
+        color: T.bgChat
+        Rectangle { width: parent.width; height: 1; color: T.line }
 
         Column {
             id: composerCol
@@ -334,14 +336,14 @@ Page {
                     anchors.left: parent.left; anchors.right: cancelReply.left
                     text: "Replying to " + page.replyAuthor
                     elide: Text.ElideRight
-                    color: T.textDim; font.pixelSize: T.fontSmall
+                    color: platformStyle.colorNormalMid; font.pixelSize: T.fontSmall
                 }
                 MouseArea {
                     id: cancelReply
                     anchors.right: parent.right
                     width: 48; height: parent.height
                     onClicked: page.replyTo = ""
-                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: T.textDim; font.pixelSize: 26 }
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: platformStyle.colorNormalMid; font.pixelSize: 26 }
                 }
             }
 

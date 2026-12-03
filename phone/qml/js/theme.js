@@ -1,26 +1,29 @@
 .pragma library
-// Dark, Discord-ish palette tuned for the N8's AMOLED: true-dark chrome,
-// slightly lifted chat background so text edges stay soft.
+// What is NOT the platform's: Discord meanings and layout numbers.
+//
+// Everything that should look native (text colours, list rows, headings, press
+// feedback, fonts) comes from Qt Quick Components' platformStyle / ListItem /
+// ListItemText / ListHeading instead, so the app follows the phone's Belle theme.
+// platformStyle is a QML context property; this .pragma library can't see it.
 
-var bgChrome   = "#1e1f22";   // header, composer
-var bgList     = "#2b2d31";   // server/channel lists
-var bgChat     = "#313338";   // conversation (the relay bakes this into avatar corners)
-var bgPressed  = "#404249";
-var bgMention  = "#3d3a2d";
+// Surfaces. True black like Belle's own apps, which also switches the N8's AMOLED
+// pixels off. The relay bakes bgChat into round avatar corners (relay/symrelay/media.py BG).
+var bgChat     = "#000000";
+var bgRaised   = "#161616";   // embeds, placeholders' base
+var bgPressed  = "#262626";   // press feedback on custom rows (messages)
+var line       = "#2a2a2a";   // hairlines between header/composer and content
+var skeleton   = "#262626";
+
+// Discord meanings, used sparingly as accents on black.
+var accent     = "#5865f2";   // Discord blurple: BOT tag, "new messages" pill, embed default
+var bgMention  = "#231d0c";   // a message that mentions you
 var barMention = "#f0b232";
-var skeleton   = "#3a3c42";
-
-var text       = "#dbdee1";
-var textStrong = "#f2f3f5";
-var textDim    = "#949ba4";
-var textFaint  = "#6d6f78";
-var accent     = "#5865f2";
 var green      = "#23a55a";
 var orange     = "#f0b232";
-var red        = "#f23f43";
+var red        = "#f23f43";   // mention count badge, errors
 var link       = "#00a8fc";
 
-// nHD (360x640) sizes. Touch targets never below 48 px.
+// nHD (360x640) sizes for the custom-drawn chat. Touch targets never below 48 px.
 var fontLarge  = 22;
 var fontNormal = 20;
 var fontSmall  = 17;
