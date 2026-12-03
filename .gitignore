@@ -10,5 +10,4 @@ phone/build*/
 *.sis
 
 # Your Discord token (QR sign-in / --set-token). Never commit.
-*.token
-*.token.tmp
+*.token*

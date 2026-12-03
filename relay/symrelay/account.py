@@ -101,18 +101,17 @@ class Account:
         self.relay.store.reset()  # the next account must not see this one's cache
         log.info("signed out; token file removed")
 
-    def bridge_failed(self, reason: str) -> None:
-        """Discord rejected the token at login (changed password, logged out everywhere,
-        ban). Move the token aside rather than deleting it, so nothing is destroyed on
-        a misjudged failure, but it isn't retried on every restart either."""
-        log.warning("Discord session ended (%s); signed out, token moved to %s.rejected",
-                    reason, self.token_file.name)
+    def bridge_failed(self, reason: str, backend=None) -> None:
+        """Discord rejected the token at login (HTTP 401: changed password, "log out all
+        devices", ban). A rejected token is dead, so it is deleted, not kept around.
+        Ignored if it comes from a bridge that is no longer the current one (a slow
+        failure from before a newer sign-in must not sign that newer session out)."""
+        if backend is not None and backend is not self.relay.backend:
+            log.info("ignoring a failure from a replaced Discord session (%s)", reason)
+            return
+        log.warning("Discord session ended (%s); signing out and deleting the token", reason)
         import asyncio
 
-        try:
-            os.replace(self.token_file, str(self.token_file) + ".rejected")
-        except FileNotFoundError:
-            pass
         asyncio.get_running_loop().create_task(self.sign_out())
 
     def status(self) -> dict:
@@ -128,7 +127,7 @@ class Account:
         await self.qr.stop()
         backend = self.make_backend(token)
         if hasattr(backend, "on_fatal"):
-            backend.on_fatal = self.bridge_failed
+            backend.on_fatal = lambda reason, b=backend: self.bridge_failed(reason, b)
         await self._swap(backend)
 
     async def _swap(self, backend) -> None:

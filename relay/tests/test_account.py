@@ -187,16 +187,26 @@ async def test_state_changes_need_the_header_not_the_query(signed_out):
     assert (await client.get("/login?key=" + KEY)).status == 200  # GETs may (QML Image)
 
 
-async def test_rejected_token_is_moved_aside_not_destroyed(signed_out, tmp_path):
+async def test_rejected_token_is_deleted(signed_out, tmp_path):
     client, relay, acc, made = signed_out
     await acc.sign_in(TOKEN)
-    acc.bridge_failed("Discord rejected the token")
+    acc.bridge_failed("Discord rejected the token", relay.backend)
     for _ in range(50):
         if not acc.signed_in:
             break
         await asyncio.sleep(0.01)
-    assert not acc.signed_in and not (tmp_path / "account.token").exists()
-    assert read_token(tmp_path / "account.token.rejected") == TOKEN
+    assert not acc.signed_in
+    assert not any(p.name.startswith("account.token") for p in tmp_path.iterdir())
+
+
+async def test_stale_session_failure_cannot_sign_out_a_newer_one(signed_out, tmp_path):
+    client, relay, acc, made = signed_out
+    await acc.sign_in(TOKEN)
+    old = relay.backend
+    await acc.sign_in(TOKEN)          # e.g. re-scanned while the old session was dying
+    acc.bridge_failed("late 401 from the old session", old)
+    await asyncio.sleep(0.05)
+    assert acc.signed_in and (tmp_path / "account.token").exists()
 
 
 async def test_qr_start_refused_when_signed_in(signed_out):
