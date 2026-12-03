@@ -9,10 +9,15 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QUrl>
+#include <QtDeclarative/QDeclarativeContext>
 #include <QtDeclarative/QDeclarativeEngine>
 #include <QtDeclarative/QDeclarativeView>
+#include <QtDeclarative/qdeclarative.h>
 
 #include "pinning.h"
+#include "native/directsocket.h"
+#include "native/imageprovider.h"
+#include "native/native.h"
 
 #ifdef Q_OS_SYMBIAN
 #include <eikenv.h>
@@ -63,6 +68,12 @@ int main(int argc, char *argv[])
     // static: must outlive the view's engine (locals are destroyed in reverse order).
     static PinningNetworkAccessManagerFactory namFactory;
     view.engine()->setNetworkAccessManagerFactory(&namFactory);
+
+    // Direct mode: WebSocket type, native helpers, image://symbiscord/ provider.
+    qmlRegisterType<DirectSocket>("Symbiscord", 1, 0, "DirectSocket");
+    static Native native;  // static: outlives the engine, like the factory above
+    view.rootContext()->setContextProperty(QLatin1String("native"), &native);
+    view.engine()->addImageProvider(QLatin1String("symbiscord"), new SymbiscordImageProvider);
 
     view.setSource(pickSource());
     view.showFullScreen();
