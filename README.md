@@ -8,8 +8,11 @@ flowchart LR
   relay -- "TLS + WebSocket gateway" --> discord["Discord"]
 ```
 
-The phone can't speak modern TLS, so it never talks to Discord. The relay does everything
-clever, and the phone is a fast, thin, good-looking terminal.
+Stock Belle can't speak modern TLS, so in **relay mode** (the default) the phone never talks
+to Discord: the relay does everything clever, and the phone is a fast, thin, good-looking
+terminal. On a firmware with TLS 1.2 for Qt apps (Reborn CFW), **direct mode** runs the same
+relay logic inside the app and needs no server at all ([docs/DIRECT-MODE.md](docs/DIRECT-MODE.md)).
+Both modes have the same features; you pick one in Connection settings.
 
 | Folder | What |
 |---|---|
@@ -17,6 +20,7 @@ clever, and the phone is a fast, thin, good-looking terminal.
 | [`phone/`](phone/README.md) | The QML app, launcher, `.pro` for the `.sis`, dev loop |
 | [`pys60/`](pys60/symbiscord_pipe.py) | PyS60 pipe test: proves phone → relay → Discord in 2 minutes, no SDK |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | The phone ⇄ relay API |
+| [`docs/DIRECT-MODE.md`](docs/DIRECT-MODE.md) | Direct mode: the relay, inside the app |
 
 ## Quick start
 
@@ -27,11 +31,13 @@ clever, and the phone is a fast, thin, good-looking terminal.
 4. **The app:** build the `.sis` once ([phone/README.md](phone/README.md)), install, enter relay address + key,
    then scan the QR code it shows with the Discord app on your other phone.
    From then on it opens straight into your last channel, already live.
+5. **No relay (Reborn CFW):** on the first screen pick **Direct** instead, then scan the QR code.
+   Read the direct-mode part of the ban-risk section first: the token is then stored on the phone.
 
 ## What v1 does
 
 - Signs in as **your own account** by QR code (like Discord-WearOS): your DMs, group DMs and every server you're in.
-  The token stays on the relay; the phone never sees it.
+  In relay mode the token stays on the relay and the phone never sees it (direct mode: see below).
 - Servers → channels → conversation, with Belle's own status bar, toolbar (Back / Options), list rows and menus.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
@@ -66,6 +72,17 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
   deliberately has no upload feature.
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
   the token and the app asks you to sign in again.
+
+**Direct mode changes two things:**
+
+- **The token is stored on the phone**, in the app's private settings database. The phone has
+  to send it to Discord itself. Custom firmwares with Open4All/InstallServer patches (Reborn
+  included) let other apps and USB file managers read that folder, so anyone with your phone or
+  a malicious app could take your account. Sign out in the app deletes it and signs it out at
+  Discord; if you lose the phone, change your Discord password. The owner accepted this.
+- **The ban risk may be higher.** The phone copies the Discord web client's identify properties
+  and headers, but its TLS fingerprint is not a browser's. It signs in from your own connection,
+  though, so the "new location" security check is less likely than with a relay on a VPS.
 
 ## Where I deviated from the brief, and why
 
@@ -106,7 +123,8 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | M1 read + live | Done: relay is tested end to end (34 tests, incl. QR sign-in against a fake gateway); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
-| M4 packaging | `.pro`, `.qrc`, icon, launcher written. **`.sis` not built** (needs the Windows Qt SDK) |
+| M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 31 Node tests incl. render parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

@@ -31,7 +31,23 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | GET | `/login/qr.png` | The current QR code (PNG, black on white), `404` unless state is `qr`. Add `?n=<serial>` to defeat image caching |
 | POST | `/logout` | `{confirm:"yes"}`: delete the token and sign out. Everyone's phones get a `tree` event and re-bootstrap |
 
-The token itself never crosses this API in either direction.
+The token itself never crosses this API in either direction (relay mode).
+
+### Direct mode
+
+In direct mode the app answers this same API in process (`phone/qml/js/direct.js`, see
+[DIRECT-MODE.md](DIRECT-MODE.md)); nothing goes over the network between the screens and it.
+Differences:
+
+- No relay key. `/health` adds `"direct": true`.
+- `/media` and `/avatar` paths are not fetched over HTTP: `Client.mediaUrl` maps them to the
+  `image://symbiscord/` provider. The QR code is `image://symbiscord/qr/<serial>`.
+- QR state `preparing`: the phone is making its RSA key (up to a minute the first time).
+- `POST /login/token` `{token}`: sign in with a typed token (the fallback for a captcha or no
+  second phone). `400 bad_token` if it doesn't look like one.
+- `POST /logout` also signs the token out at Discord, since it was stored on the phone.
+- Sends and history get Discord's own `429` (with `retry_after`) as well as the local limit;
+  a dead token answers `409 signed_out` and the app shows the sign-in page.
 
 ### Message object
 
