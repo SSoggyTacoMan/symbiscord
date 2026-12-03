@@ -1,11 +1,15 @@
-# Builds phone/ into an unsigned Symbiscord .sis for Symbian Belle (Nokia N8/E7).
+# Builds phone/ into a self-signed Symbiscord .sis for Symbian Belle (Nokia N8/E7).
 #
 # Manual only: Actions tab -> "Build .sis" -> Run workflow. It never runs on push.
 #
-# The toolchain (Qt 4.7.4 Symbian^3 SDK, GCCE 4.4.1 under Wine) is a COMMUNITY Docker
-# image, not an official Qt/Nokia artifact: no official Symbian SDK download exists anymore.
-# Containment: pinned by digest (can't change under us), no network inside the build
-# container, read-only repo token, throwaway GitHub runner, no secrets involved.
+# Runs on Windows, natively: the Qt SDK 1.2.1 Symbian toolchain (Qt 4.7.4, GCCE 4.4.1,
+# SBSv2) is Windows software. Under Wine on Linux it hung before printing a line.
+#
+# No official Symbian SDK download exists anymore. The SDK files come from a COMMUNITY
+# Docker image (a Wine prefix with the SDK installed). The workflow does not run that
+# image: it downloads its one layer by digest, checks the layer's sha256 against that
+# digest (so the files can't change under us), and copies the SDK out of it.
+# Read-only repo token, throwaway runner, no secrets involved.
 name: Build .sis
 
 on:
@@ -16,35 +20,27 @@ permissions:
 
 jobs:
   sis:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: windows-latest
+    timeout-minutes: 40
     env:
-      TOOLCHAIN: docker.io/keinedx2/symbian-belle-buildtools@sha256:bdacb10911be4f7f48a01ffc079c768067d137813d321eb91d3e7275164b9b36
+      IMAGE_REPO: keinedx2/symbian-belle-buildtools
+      # The image's single layer (image digest sha256:bdacb109...9b36).
+      SDK_LAYER: sha256:7b15d413a3edcb088abecc4d43c5e0d47ccadf95ab2c1071cb6311367423d4ab
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Pull toolchain image
-        run: docker pull "$TOOLCHAIN"
+      - name: Fetch SDK
+        timeout-minutes: 15
+        run: bash .github/sdk-fetch.sh
 
       - name: Build
-        run: |
-          set -o pipefail
-          cp -r phone work
-          mkdir -p out
-          # .github/sis-build.sh runs the image's three stages with full output and a
-          # time limit each (the image's own script hides output; run 1 hung silently).
-          docker run --rm --network none \
-            -v "$PWD/work:/project" -v "$PWD/out:/out" -v "$PWD/.github:/ci:ro" \
-            --entrypoint bash "$TOOLCHAIN" /ci/sis-build.sh 2>&1 | tee build.log
-
-      - name: Collect .sis
-        if: always()
-        run: |
-          find work out -iname '*.sis' -o -iname '*.sisx' | while read -r f; do cp "$f" out/ 2>/dev/null || true; done
-          ls -la out
-          ls out/*.sis* >/dev/null 2>&1 || { echo "::error::No .sis produced, see build.log"; exit 1; }
+        timeout-minutes: 20
+        run: bash .github/sis-build-windows.sh 2>&1 | tee build.log
 
       - name: Upload .sis
         if: always()

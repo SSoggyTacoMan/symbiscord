@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Windows runner (Git Bash). Downloads the toolchain image's layer by digest, verifies it,
+# and copies the Wine prefix's C:\ folders it needs onto the runner's real C:\.
+set -euo pipefail
+
+: "${IMAGE_REPO:?}" "${SDK_LAYER:?}"
+TAR=/c/sdk-layer.tar.gz
+
+token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE_REPO}:pull" \
+        | sed -E 's/.*"token":"([^"]+)".*/\1/')
+echo "==> downloading layer ${SDK_LAYER}"
+curl -fL --retry 3 -o "$TAR" -H "Authorization: Bearer ${token}" \
+     "https://registry-1.docker.io/v2/${IMAGE_REPO}/blobs/${SDK_LAYER}"
+ls -l "$TAR"
+
+echo "==> verifying sha256"
+got="sha256:$(sha256sum "$TAR" | cut -d' ' -f1)"
+[ "$got" = "$SDK_LAYER" ] || { echo "::error::layer digest mismatch: $got"; exit 1; }
+
+# Only C:\QtSDK (it carries its own Perl, Python, sbs, GCCE) and the image's .bat stages.
+# Skips Wine itself and the dosdevices symlinks Windows can't make.
+echo "==> extracting"
+mkdir -p /c/img
+tar -xzf "$TAR" -C /c/img --wildcards 'opt/wine/drive_c/QtSDK/*' 'opt/toolchain/*'
+rm -f "$TAR"
+mv /c/img/opt/wine/drive_c/QtSDK /c/QtSDK
+du -sh /c/QtSDK
+ls /c/QtSDK/Symbian/tools /c/QtSDK/Symbian/sis /c/img/opt/toolchain
