@@ -19,8 +19,7 @@ Page {
     property bool atBottom: true
     property int menuIndex: -1
     property string channelId: ""       // this page's draft key, kept across hops
-    property variant draftClient: null
-    property int draftConnection: -1
+    property int draftConnection: -1    // client.connectionId the composer belongs to
     property bool settingText: false    // programmatic composer updates: no typing ping
     property bool appActive: Qt.application.active
     onAppActiveChanged: if (!appActive) page.saveDraft()
@@ -120,7 +119,8 @@ Page {
     }
 
     function ownsComposer() {
-        return client && client === draftClient && client.connectionId === draftConnection;
+        // `client` is set once per page; a connection or account change bumps its id.
+        return client && client.connectionId === draftConnection;
     }
 
     function saveDraft() {
@@ -141,7 +141,6 @@ Page {
         if (ownsComposer() && channelId === cid) return;
         saveDraft();
         channelId = cid;
-        draftClient = client;
         draftConnection = client.connectionId;
         replyTo = "";
         replyAuthor = "";
@@ -158,7 +157,16 @@ Page {
     }
 
     function sendNow() {
-        if (ownsComposer() && channelId === client.currentChannel && client.send(composer.text, replyTo)) {
+        if (!ownsComposer() || channelId !== client.currentChannel) {
+            // The channel or account changed under the composer: show the right one,
+            // keep what was typed, and send nothing until asked again.
+            var typed = composer.text;
+            syncComposer();
+            if (typed !== "") setComposerText(typed);
+            app.toast("Check the channel, then send again.");
+            return;
+        }
+        if (client.send(composer.text, replyTo)) {
             composer.text = "";
             client.setDraft(page.channelId, "");
             replyTo = "";

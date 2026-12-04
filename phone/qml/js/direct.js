@@ -1199,9 +1199,10 @@ function messagesSynced(cid, after, before, limit, cb) {
         return cb(null, { messages: newer });
     }
     var latest = store.latest(cid, limit);
-    // A nonzero floor still marks a full REST page when deletes shrink the cache.
+    // A floor of "0" means Discord had nothing older. A nonzero floor still marks a
+    // full REST page when deletes shrink the cache.
     var more = latest.length === limit ||
-        (latest.length ? sfCmp(latest[0].id, floor) >= 0 : floor !== "0");
+        (floor !== "0" && (!latest.length || sfCmp(latest[0].id, floor) >= 0));
     cb(null, { messages: latest, more_before: more });
 }
 

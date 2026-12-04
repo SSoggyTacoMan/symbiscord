@@ -491,6 +491,22 @@ test("/messages: first page from Discord, then cache, gap, older pages", () => {
     assert.deepEqual(sub.d.subscriptions[GUILD].channels[GENERAL], [[0, 99]]);
 });
 
+test("/messages: a short channel has no older history", () => {
+    const base = Date.UTC(2026, 11, 3, 11);
+    const ids = [0, 1, 2].map((i) => snow(base + i * 1000, 0));
+    const d = boot({ routes: [(r) => {
+        if (/\/channels\/\d+\/messages\?limit=\d+$/.test(r.url) && r.method === "GET")
+            return [200, ids.slice().reverse().map((id, i) => msg(id, GENERAL, BOB, "m" + (2 - i)))];
+    }] });
+    const first = d.run("GET", "/messages?channel=" + GENERAL + "&limit=50").data;
+    assert.equal(first.messages.length, 3);
+    assert.equal(first.more_before, false, "Discord sent a short page: nothing older");
+    const calls = d.env.calls.length;
+    const again = d.run("GET", "/messages?channel=" + GENERAL + "&limit=50").data;
+    assert.equal(again.more_before, false);
+    assert.equal(d.env.calls.length, calls, "served from the cache");
+});
+
 test("send: mention expansion, allowed_mentions, nonce de-duplication, rate limit", () => {
     let n = 0;
     const d = boot({ routes: [(r) => {

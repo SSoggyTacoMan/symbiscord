@@ -65,9 +65,13 @@ static void pruneCache(const QString &dir)
                                                QDir::Files | QDir::NoSymLinks, QDir::Time);
     const QRegExp owned(QLatin1String("[0-9a-f]{40}\\.jpg"));
     int count = 0;
-    for (int i = 0; i < files.size(); ++i)
-        if (owned.exactMatch(files.at(i).fileName()) && ++count > CACHE_FILES)
+    for (int i = 0; i < files.size(); ++i) {
+        if (!owned.exactMatch(files.at(i).fileName()))
+            continue;  // not ours: never count or delete it
+        ++count;       // newest first: keep the first CACHE_FILES
+        if (count > CACHE_FILES)
             QFile::remove(files.at(i).absoluteFilePath());
+    }
 }
 
 static QString cacheDir()
@@ -188,37 +192,42 @@ static QImage shrink(const QByteArray &data, int px, bool round)
         if (!reader.supportsOption(QImageIOHandler::ScaledSize))
             scaled = QSize();
     }
-    // Refuse what would not fit the app's heap rather than die trying. Worst case for
-    // the pixels held at once, by how the image gets decoded:
-    qint64 held;
+    // Refuse what would not fit the app's heap rather than die trying: the most pixels
+    // held at once, while decoding and right after.
+    const QSize decoded = scaled.isEmpty() ? orig : scaled;
+    const qint64 out = (qint64)decoded.width() * decoded.height();
+    qint64 decoding;
     if (scaled.isEmpty()) {
-        held = 2 * pixels;  // full size, then flatten() makes a second full-size copy
+        decoding = pixels;
     } else {
-        const qint64 out = (qint64)scaled.width() * scaled.height();
         const QByteArray format = reader.format().toLower();
         if (format == "jpeg" || format == "jpg") {
             // libjpeg decodes straight to a smaller size (1/2, 1/4 or 1/8): never the
             // full raster, so phone photos fit. Its output is under 2x the target per
             // side, but never smaller than 1/8 of the original; then Qt's final resize.
             const qint64 eighth = (qint64)((orig.width() + 7) / 8) * ((orig.height() + 7) / 8);
-            held = qMax(4 * out, eighth) + out;
+            decoding = qMax(4 * out, eighth) + out;
         } else {
-            held = pixels + out;  // e.g. Qt 4.8's PNG handler: full size first, then scaled
+            decoding = pixels + out;  // e.g. Qt 4.8's PNG handler: full size first, then scaled
         }
     }
-    if (held * 4 > MAX_DECODE_BYTES)
+    // Then the decoded image plus flatten()'s copy; for a circle, the centre square and
+    // its flattened copy, cut first so a wide image never needs a full-width copy.
+    const qint64 side = qMin(decoded.width(), decoded.height());
+    const qint64 after = out + (round ? 2 * side * side : out);
+    if (qMax(decoding, after) * 4 > MAX_DECODE_BYTES)
         return QImage();
     if (!scaled.isEmpty())
         reader.setScaledSize(scaled);
     QImage img = reader.read();  // first frame of a GIF
     if (img.isNull())
         return QImage();
-    img = flatten(img);
     if (round) {
-        const int side = qMin(img.width(), img.height());
-        img = img.copy((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+        const int s = qMin(img.width(), img.height());
+        img = flatten(img.copy((img.width() - s) / 2, (img.height() - s) / 2, s, s));
         return circle(img, px);
     }
+    img = flatten(img);
     return img.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 }
 
