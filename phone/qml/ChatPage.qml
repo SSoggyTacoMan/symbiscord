@@ -19,6 +19,8 @@ Page {
     property bool atBottom: true
     property int menuIndex: -1
     property string channelId: ""       // this page's draft key, kept across hops
+    property variant draftClient: null
+    property int draftConnection: -1
     property bool settingText: false    // programmatic composer updates: no typing ping
     property bool appActive: Qt.application.active
     onAppActiveChanged: if (!appActive) page.saveDraft()
@@ -98,14 +100,32 @@ Page {
         msgMenu.systemMsg = m.isSystem;
         msgMenu.when = m.sendState === "" ? "Sent " + U.fullTime(m.ts) : "Not sent yet";
         var url = /https?:\/\/[^\s<>"']+/.exec(m.body);
-        msgMenu.link = url ? url[0].replace(/[.,;:!?)]+$/, "") : "";
+        msgMenu.link = url ? cleanLink(url[0]) : "";
         app.tap();
         msgMenu.open();
     }
 
+    function cleanLink(url) {
+        var depth = 0, end = 0;
+        for (var i = 0; i < url.length; i++) {
+            var ch = url.charAt(i);
+            if (ch === "(") depth++;
+            else if (ch === ")") {
+                if (depth === 0) continue;
+                depth--;
+            } else if (/[.,;:!?]/.test(ch)) continue;
+            end = i + 1;
+        }
+        return url.substring(0, end);
+    }
+
+    function ownsComposer() {
+        return client && client === draftClient && client.connectionId === draftConnection;
+    }
+
     function saveDraft() {
         // After sign-out the drafts have been wiped on purpose; don't put this one back.
-        if (channelId === "" || !client || !client.signedIn) return;
+        if (channelId === "" || !ownsComposer() || !client.signedIn) return;
         client.setDraft(channelId, composer.text);
     }
 
@@ -115,20 +135,30 @@ Page {
         page.settingText = false;
     }
 
+    function syncComposer() {
+        if (!client || status !== PageStatus.Active) return;
+        var cid = client.currentChannel;
+        if (ownsComposer() && channelId === cid) return;
+        saveDraft();
+        channelId = cid;
+        draftClient = client;
+        draftConnection = client.connectionId;
+        replyTo = "";
+        replyAuthor = "";
+        replyText = "";
+        setComposerText(cid !== "" ? client.draft(cid) : "");
+        jumpToEnd();
+    }
+
     function hop(delta) {
         var cid = client.neighbor(delta);
         if (cid === "") return;
         app.tap();
-        saveDraft();
-        replyTo = "";
-        replyText = "";
-        page.channelId = cid;
         client.openChannel(cid);
-        setComposerText(client.draft(cid));
     }
 
     function sendNow() {
-        if (client.send(composer.text, replyTo)) {
+        if (ownsComposer() && channelId === client.currentChannel && client.send(composer.text, replyTo)) {
             composer.text = "";
             client.setDraft(page.channelId, "");
             replyTo = "";
@@ -158,31 +188,20 @@ Page {
         }
         onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
         onReloaded: page.jumpToEnd()
-        onChannelOpened: {
-            // Launch: the page exists before /bootstrap knows which channel to open.
-            if (page.channelId === cid || page.status !== PageStatus.Active) return;
-            page.saveDraft();
-            page.channelId = cid;
-            page.replyTo = "";
-            page.replyText = "";
-            setComposerText(page.client.draft(cid));
-            page.jumpToEnd();
-        }
+        onChannelOpened: page.syncComposer()
     }
 
     // Second pass after layout settles (text wrapping is measured lazily).
     Timer { id: settle; interval: 60; onTriggered: { list.positionViewAtEnd(); page.updateAtBottom(); } }
 
-    Component.onCompleted: {
-        page.channelId = client ? client.currentChannel : "";
-        setComposerText(page.channelId !== "" ? client.draft(page.channelId) : "");
-        jumpToEnd();       // cached channels were filled before this page existed
-    }
+    Component.onCompleted: syncComposer()
     onStatusChanged: {
         if (!client) return;
         client.chatVisible = (status === PageStatus.Active);
-        if (status === PageStatus.Active) client.scheduleRead();
-        else saveDraft();
+        if (status === PageStatus.Active) {
+            syncComposer();
+            client.scheduleRead();
+        } else saveDraft();
     }
 
     Rectangle { anchors.fill: parent; color: T.bgChat }

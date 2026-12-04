@@ -69,7 +69,7 @@ function makeEnv(opts) {
     };
     env.clearTimeout = (h) => { if (h) h.cancelled = true; };
     env.log = (s) => env.logs.push(s);
-    env.randomHex = (n) => "ab".repeat(n);
+    env.randomHex = opts.randomHex || ((n) => "ab".repeat(n));
     env.kvGet = (k) => (k in env.kv ? env.kv[k] : null);
     env.kvSet = (k, v) => { if (v === null) delete env.kv[k]; else env.kv[k] = String(v); };
     env.setDiscordHeaders = (h) => { env.headers = h; };
@@ -809,7 +809,6 @@ test("gateway frames from a stopped session are ignored", () => {
 test("logout resets the event log so a stale cursor gets reset, not old messages", () => {
     const d = boot();
     const b = d.run("GET", "/bootstrap").data;
-    d.env.randomHex = (n) => "cd".repeat(n);   // make the post-logout epoch differ
     d.run("POST", "/logout", { confirm: "yes" });
     const poll = d.run("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=0");
     assert.equal(poll.data.reset, true);
@@ -818,8 +817,11 @@ test("logout resets the event log so a stale cursor gets reset, not old messages
 
 test("GUILD_CREATE without members fetches our roles before building the tree", () => {
     const gid = "200000000000000099", cid = "300000000000000099";
-    const d = boot({ routes: [(r) => /\/users\/@me\/guilds\/\d+\/member$/.test(r.url)
-        ? [200, { user: { id: ME }, roles: [ROLE_STAFF] }] : undefined] });
+    const deleted = "300000000000000098";
+    let reply;
+    const d = boot({ routes: [(r) => {
+        if (r.url.endsWith("/users/@me/guilds/" + gid + "/member")) reply = r.cb;
+    }] });
     d.dispatch("GUILD_CREATE", {
         id: gid,
         properties: { name: "New Server", owner_id: BOB },
@@ -827,7 +829,7 @@ test("GUILD_CREATE without members fetches our roles before building the tree", 
             { id: gid, name: "@everyone", permissions: String(1024 | 65536), position: 0, color: 0 },
             { id: ROLE_STAFF, name: "Staff", permissions: "0", position: 3, color: 0 },
         ],
-        channels: [{
+        channels: [{ id: deleted, type: 0, name: "deleted" }, {
             id: cid, type: 0, name: "staff-only", position: 0,
             permission_overwrites: [
                 { id: gid, type: 0, allow: "0", deny: "1024" },
@@ -837,8 +839,54 @@ test("GUILD_CREATE without members fetches our roles before building the tree", 
     });
     assert.equal(d.run("GET", "/bootstrap").data.guilds.some((g) => g.id === gid), false,
                  "tree waits for our member/roles");
-    d.env.advance(10);
+    assert.ok(reply, "the member request is pending");
+    d.dispatch("CHANNEL_DELETE", { id: deleted, guild_id: gid });
+    reply(200, JSON.stringify({ user: { id: ME }, roles: [ROLE_STAFF] }));
     const g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
     assert.ok(g, "guild arrives after the role fetch");
     assert.deepEqual(g.channels.map((c) => c.name), ["staff-only"]);
+});
+
+test("full history pages still indicate older history after a racing delete", () => {
+    const d = boot();
+    const start = Date.UTC(2026, 11, 3, 13);
+    const path = "/messages?channel=" + GENERAL;
+    for (const [time, before] of [[start, ""], [start - 1000, "&before=" + snow(start, 0)]]) {
+        const page = Array.from({ length: 50 }, (_, i) => msg(snow(time, i), GENERAL, ALICE, "history"));
+        const pending = d.req("GET", path + before);
+        const call = d.env.calls.at(-1);
+        assert.ok(call.url.includes("/messages?limit=50"));
+        d.dispatch("MESSAGE_DELETE", { channel_id: GENERAL, id: page[49].id });
+        call.cb(200, JSON.stringify(page.reverse()));
+        d.env.flush();
+        assert.equal(pending.data.messages.length, 49);
+        assert.equal(pending.data.messages.some((m) => m.id === snow(time, 49)), false);
+        assert.equal(pending.data.more_before, true);
+    }
+});
+
+test("event epochs work without entropy and gateway identity waits for valid UUIDs", () => {
+    let entropy = "";
+    const d = boot({ ready: false, randomHex: () => entropy });
+    const firstEpoch = d.run("GET", "/health").data.epoch;
+    assert.ok(firstEpoch);
+    assert.equal(d.env.gwOpened.length, 0);
+    entropy = "z".repeat(32);
+    d.env.advance(1000);
+    assert.equal(d.env.gwOpened.length, 0);
+    entropy = "ab".repeat(16);
+    d.env.advance(1000);
+    assert.equal(d.env.gwOpened.length, 1);
+    d.ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    const identify = d.env.gwSent.find((p) => p.op === 2);
+    for (const key of ["client_launch_id", "client_heartbeat_session_id"])
+        assert.match(identify.d.properties[key], /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    d.dispatch("READY", readyPayload());
+    assert.equal(d.run("GET", "/bootstrap").data.epoch, firstEpoch);
+    entropy = "";
+    d.run("POST", "/logout", { confirm: "yes" });
+    const nextEpoch = d.run("GET", "/bootstrap").data.epoch;
+    assert.ok(nextEpoch);
+    assert.notEqual(nextEpoch, firstEpoch);
 });

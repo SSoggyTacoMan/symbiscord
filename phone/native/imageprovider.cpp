@@ -7,6 +7,8 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMutex>
+#include <QtCore/QRegExp>
+#include <QtCore/QStringList>
 #include <QtCore/QThreadStorage>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
@@ -23,7 +25,7 @@
 
 static const int MIN_PX = 16, MAX_PX = 360;
 static const qint64 MAX_FETCH = 8 * 1024 * 1024;
-static const qint64 MAX_DECODE_BYTES = 16 * 1024 * 1024;  // full-size raster budget
+static const qint64 MAX_DECODE_BYTES = 16 * 1024 * 1024;  // combined raster budget
 static const int CACHE_FILES = 600;
 static const QRgb BG = qRgb(0, 0, 0);  // bgChat, like the relay's media.py
 
@@ -59,9 +61,13 @@ static QByteArray fromBase64Url(const QString &s)
 static void pruneCache(const QString &dir)
 {
     QDir d(dir);
-    const QFileInfoList files = d.entryInfoList(QDir::Files, QDir::Time);  // newest first
-    for (int i = CACHE_FILES; i < files.size(); ++i)
-        QFile::remove(files.at(i).absoluteFilePath());
+    const QFileInfoList files = d.entryInfoList(QStringList() << QLatin1String("*.jpg"),
+                                               QDir::Files | QDir::NoSymLinks, QDir::Time);
+    const QRegExp owned(QLatin1String("[0-9a-f]{40}\\.jpg"));
+    int count = 0;
+    for (int i = 0; i < files.size(); ++i)
+        if (owned.exactMatch(files.at(i).fileName()) && ++count > CACHE_FILES)
+            QFile::remove(files.at(i).absoluteFilePath());
 }
 
 static QString cacheDir()
@@ -72,7 +78,7 @@ static QString cacheDir()
     if (dir.isEmpty()) {
         dir = QDesktopServices::storageLocation(QDesktopServices::CacheLocation);
         if (dir.isEmpty())
-            dir = QDir::tempPath();
+            dir = QDir::tempPath() + QLatin1String("/symbiscord-cache");
         dir += QLatin1String("/img");
         QDir().mkpath(dir);
         pruneCache(dir);   // first use per run
@@ -170,17 +176,19 @@ static QImage shrink(const QByteArray &data, int px, bool round)
     buf.open(QIODevice::ReadOnly);
     QImageReader reader(&buf);
     const QSize orig = reader.size();
-    // Decode big JPEGs straight to a smaller size: much less memory on the phone.
-    if (orig.isValid() && (orig.width() > px * 2 || orig.height() > px * 2)) {
+    const qint64 pixels = (qint64)orig.width() * orig.height();
+    if (orig.isEmpty() || pixels > MAX_DECODE_BYTES / 4)
+        return QImage();
+    if (orig.width() > px * 2 || orig.height() > px * 2) {
         QSize scaled = orig;
         scaled.scale(px * 2, px * 2, round ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio);
-        if (reader.supportsOption(QImageIOHandler::ScaledSize)) {
-            reader.setScaledSize(scaled);
-        } else if ((qint64)orig.width() * orig.height() * 4 > MAX_DECODE_BYTES) {
-            // Qt 4.8's PNG handler decodes at full size first: refuse a raster that
-            // would not fit the app's heap rather than die trying.
+        // A handler can allocate the full raster even when it supports scaled reads.
+        if (scaled.isEmpty() || pixels + (qint64)scaled.width() * scaled.height() > MAX_DECODE_BYTES / 4)
             return QImage();
-        }
+        if (reader.supportsOption(QImageIOHandler::ScaledSize))
+            reader.setScaledSize(scaled);
+        else if (pixels > MAX_DECODE_BYTES / 8)
+            return QImage();  // flatten() needs a second full-size raster
     }
     QImage img = reader.read();  // first frame of a GIF
     if (img.isNull())

@@ -16,6 +16,7 @@ Item {
     property bool direct: mode === "direct"
     property string relayUrl: ""
     property string relayKey: ""
+    property int connectionId: 0  // changes with backend settings or account logout
     property bool configured: direct || relayUrl !== ""
 
     // ---- connection --------------------------------------------------------
@@ -101,8 +102,10 @@ Item {
         url = U.trim(url);
         if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
+        key = U.trim(key);
+        if (url !== relayUrl || key !== relayKey) connectionId++;
         relayUrl = url;
-        relayKey = U.trim(key);
+        relayKey = key;
         setSetting("relayUrl", relayUrl);
         setSetting("relayKey", relayKey);
         native.setRelayUrl(relayUrl);
@@ -113,6 +116,7 @@ Item {
     function setMode(m) {
         m = m === "direct" ? "direct" : "relay";
         if (m === mode) return;
+        connectionId++;
         if (directLoader.item) directLoader.item.shutdown();
         pollGen++;
         connGen++;
@@ -278,8 +282,12 @@ Item {
         }, 10000);
     }
     function signOut(cb) {
+        var originalMode = mode;
+        var originalConnection = connectionId;
         request("POST", "/logout", { confirm: "yes" }, function (st, d) {
+            if (mode !== originalMode || connectionId !== originalConnection) return;
             if (st === 200) {
+                connectionId++;
                 // Leave the old account's screens at once, even if bootstrap is slow.
                 connGen++;          // a bootstrap from before the logout must not win
                 pollGen++;

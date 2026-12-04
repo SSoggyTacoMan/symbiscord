@@ -158,6 +158,7 @@ function base64(bytes, url) {
 
 function uuid4() {
     var h = E.randomHex(16);
+    if (!/^[0-9a-f]{32}$/i.test(h)) return "";
     return h.substring(0, 8) + "-" + h.substring(8, 12) + "-4" + h.substring(13, 16) + "-" +
            "89ab".charAt(parseInt(h.charAt(16), 16) & 3) + h.substring(17, 20) + "-" + h.substring(20, 32);
 }
@@ -496,6 +497,12 @@ var store = {
 
 var CHANNEL_SCOPED = { msg: 1, edit: 1, del: 1, typing: 1 };
 
+var epochGeneration = 0;
+function nextEpoch() {
+    // A cursor generation, not a secret. Distinct even across resets in the same tick.
+    return now().toString(36) + "-" + (++epochGeneration).toString(36);
+}
+
 var hub = {
     epoch: "",
     seq: 0,
@@ -503,7 +510,7 @@ var hub = {
     waiters: [],
 
     reset: function () {          // waiters get {reset:true}: they re-bootstrap
-        this.epoch = E.randomHex(4);
+        this.epoch = nextEpoch();
         this.log = [];
         var w = this.waiters;
         this.waiters = [];
@@ -618,7 +625,7 @@ var members = {};              // gid + ":" + uid -> {nick, roles, avatar}, from
 var membersCount = 0;
 var deletedMsgs = {};          // cid + ":" + id -> when removed (history fetch races)
 var deletedMsgsCount = 0;
-var goneGuilds = {};           // guilds deleted while a role fetch was in flight
+var pendingGuilds = {};        // current role fetch snapshot by guild
 var ready = false;             // gateway session up
 var everReady = false;         // a READY arrived since sign-in
 var synced = {};               // channels whose latest page was fetched this session
@@ -714,22 +721,32 @@ function addGuild(g) {
         var mine = memberOf(g.id, me.id);
         if (mine) guild.member = mine;
     }
+    addGuildChannels(g);
+    var ms = g.members || [];
+    for (var n = 0; n < ms.length; n++)
+        if (ms[n].user) rememberMember(g.id, ms[n].user.id, ms[n]);
+}
+
+function addGuildChannels(g) {
     var chs = g.channels || [];
     for (var j = 0; j < chs.length; j++) {
         chs[j].guild_id = g.id;
         addChannel(chs[j]);
     }
-    var ms = g.members || [];
-    for (var n = 0; n < ms.length; n++)
-        if (ms[n].user) rememberMember(g.id, ms[n].user.id, ms[n]);
 }
 
 // The native socket drops `members` from frames over 64 KiB, so a GUILD_CREATE for a
 // big or newly joined guild can arrive without our own member. Fetch it before the
 // channel tree is built: role-gated channels depend on those roles.
 function fetchSelfMember(g) {
+    pendingGuilds[g.id] = g;
+    // The channels are unreadable until the guild is installed. Put them in the
+    // channel map now so subsequent gateway updates and deletes win.
+    if (!own(guilds, g.id)) addGuildChannels(g);
+    g.channels = [];
     api("GET", "/users/@me/guilds/" + g.id + "/member", null, function (err, m) {
-        if (!token || goneGuilds[g.id]) return;
+        if (!token || pendingGuilds[g.id] !== g) return;
+        delete pendingGuilds[g.id];
         if (!err && m && m.user && me && m.user.id === me.id)
             rememberMember(g.id, me.id, m);
         if (!own(guilds, g.id)) {
@@ -1145,11 +1162,11 @@ function messages(cid, after, before, limit, cb) {
     if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     limit = Math.max(1, Math.min(100, limit || 50));
     if (!synced[cid]) {
-        history(cid, 50, null, function (err, page) {
+        history(cid, 50, null, function (err, page, rawCount, oldest) {
             if (err) return cb(err);
             store.putMany(page);
             synced[cid] = true;
-            floors[cid] = page.length < 50 ? "0" : page[0].id;
+            floors[cid] = rawCount < 50 ? "0" : oldest;
             messagesSynced(cid, after, before, limit, cb);
         });
         return;
@@ -1163,15 +1180,15 @@ function messagesSynced(cid, after, before, limit, cb) {
         var local = store.before(cid, before, limit);
         if (local.length === limit && sfCmp(local[0].id, floor) >= 0)
             return cb(null, { messages: local, more_before: true });
-        history(cid, limit, before, function (err, page) {
+        history(cid, limit, before, function (err, page, rawCount, oldest) {
             if (err) return cb(err);
             store.putMany(page);
             if (sfCmp(before, floor) >= 0) {
                 // min(floor, oldest) like the relay; a floor of 0 (no gap) stays 0
-                floors[cid] = page.length < limit ? "0"
-                    : (floor !== "0" && sfCmp(page[0].id, floor) < 0 ? page[0].id : floor);
+                floors[cid] = rawCount < limit ? "0"
+                    : (floor !== "0" && sfCmp(oldest, floor) < 0 ? oldest : floor);
             }
-            cb(null, { messages: page, more_before: page.length === limit });
+            cb(null, { messages: page, more_before: rawCount === limit });
         });
         return;
     }
@@ -1182,7 +1199,9 @@ function messagesSynced(cid, after, before, limit, cb) {
         return cb(null, { messages: newer });
     }
     var latest = store.latest(cid, limit);
-    var more = latest.length === limit || (latest.length > 0 && sfCmp(latest[0].id, floor) > 0);
+    // A nonzero floor still marks a full REST page when deletes shrink the cache.
+    var more = latest.length === limit ||
+        (latest.length ? sfCmp(latest[0].id, floor) >= 0 : floor !== "0");
     cb(null, { messages: latest, more_before: more });
 }
 
@@ -1255,6 +1274,7 @@ function send(cid, content, nonce, replyTo, cb) {
 }
 
 function resetSession() {
+    pendingGuilds = {};
     synced = {};
     floors = {};
     sends = {};
@@ -1333,13 +1353,18 @@ function loadBuildNumber(cb) {
 }
 
 function applyIdentity() {
+    if (!launchId) launchId = uuid4();
+    if (!heartbeatSessionId) heartbeatSessionId = uuid4();
+    if (!launchId || !heartbeatSessionId) return false;
     superProps = base64(utf8(JSON.stringify(superProperties(buildNumber))), false);
-    E.setDiscordHeaders(browserHeaders());
+    return true;
 }
 
 // cb(err, data). err: BackendError (+ retryAfter on 429)
 function api(method, path, body, cb) {
     if (!token) return later(function () { cb(new BackendError(409, "signed_out")); });
+    if (!superProps && !applyIdentity())
+        return later(function () { cb(new BackendError(503, "entropy_unavailable")); });
     var gen = sessionGen;            // an account switch or shutdown ends this request
     var headers = {
         "Authorization": token,
@@ -1390,13 +1415,16 @@ function history(cid, limit, before, cb, retried) {
         }
         var out = [];
         list = list || [];
+        var oldest = null;
         for (var i = list.length - 1; i >= 0; i--) {
+            var id = String(list[i].id);
+            if (oldest === null || sfCmp(id, oldest) < 0) oldest = id;
             // A delete that raced this fetch wins: never store or return the old copy.
-            if (wasDeleted(cid, String(list[i].id))) continue;
+            if (wasDeleted(cid, id)) continue;
             out.push(renderMsg(list[i]));
         }
         out.sort(function (a, b) { return sfCmp(a.id, b.id); });
-        cb(null, out);
+        cb(null, out, list.length, oldest);
     });
 }
 
@@ -1438,6 +1466,10 @@ var gw = {
 function gwConnect() {
     if (!token || gw.state !== "idle") return;
     E.clearTimeout(gw.reconnectTimer);
+    if (!superProps && !applyIdentity()) {
+        gw.reconnectTimer = E.setTimeout(gwConnect, 1000);
+        return;
+    }
     gw.state = "connecting";
     var base = gw.sessionId && gw.resumeUrl ? gw.resumeUrl.replace(/\/+$/, "") : GATEWAY;
     E.gw.open(base + GATEWAY_QUERY, ORIGIN);
@@ -1672,7 +1704,7 @@ function dispatch(t, d) {
         hub.publish("status", { ready: true });
         break;
     case "GUILD_CREATE":
-        delete goneGuilds[d.id];
+        delete pendingGuilds[d.id];
         if (me && d.members) {
             for (i = 0; i < d.members.length; i++)
                 if (d.members[i].user && d.members[i].user.id === me.id) rememberMember(d.id, me.id, d.members[i]);
@@ -1693,9 +1725,9 @@ function dispatch(t, d) {
         }
         break;
     case "GUILD_DELETE":
+        delete pendingGuilds[d.id];
         if (d.unavailable && guilds[d.id]) guilds[d.id].unavailable = true;
         else {
-            goneGuilds[d.id] = true;
             removeGuild(d.id);
         }
         hub.publish("tree", {});
@@ -1815,7 +1847,6 @@ function signIn(t) {
     members = {};
     membersCount = 0;
     subscribed = {};
-    goneGuilds = {};
     everReady = false;
     ready = false;
     ackToken = null;
@@ -1832,8 +1863,9 @@ function signOut(revoke) {
     sessionGen++;
     if (revoke && old) {
         // Invalidate the token at Discord too: it was stored on this phone.
-        E.http("POST", API + "/auth/logout",
-               { "Authorization": old, "Content-Type": "application/json", "X-Super-Properties": superProps },
+        var headers = { "Authorization": old, "Content-Type": "application/json" };
+        if (superProps || applyIdentity()) headers["X-Super-Properties"] = superProps;
+        E.http("POST", API + "/auth/logout", headers,
                JSON.stringify({ provider: null, voip_provider: null }), function () {});
     }
     token = "";
@@ -1847,7 +1879,6 @@ function signOut(revoke) {
     members = {};
     membersCount = 0;
     subscribed = {};
-    goneGuilds = {};
     everReady = false;
     ready = false;
     store.reset();
@@ -1982,6 +2013,8 @@ function raMessage(text) {
 }
 
 function qrExchange(ticket) {
+    if (!superProps && !applyIdentity())
+        return qrFail("Secure randomness is not ready. Try signing in again.");
     var serial = qr.serial;
     E.http("POST", RA_TICKET, { "Content-Type": "application/json", "X-Super-Properties": superProps },
            JSON.stringify({ ticket: ticket }), function (status, text) {
@@ -2200,11 +2233,13 @@ function init(env) {
     store.chans = {};
     store.lru = [];
     resetSession();
-    hub.epoch = E.randomHex(4);
+    hub.epoch = nextEpoch();
     hub.log = [];
     bucket.updated = now();
-    launchId = uuid4();
-    heartbeatSessionId = uuid4();
+    launchId = "";
+    heartbeatSessionId = "";
+    superProps = "";
+    E.setDiscordHeaders(browserHeaders());
     store.loadRead();
     token = E.kvGet("token") || "";
     applyIdentity();

@@ -22,6 +22,8 @@ static const char *const kDropKeys[] = {
     "game_relationships", "friend_suggestion_count", "lazy_private_channels_marker"
 };
 static const int SLIM_ABOVE = 64 * 1024;
+static const int MAX_HEADER = 16 * 1024;
+static const int DELIVERY_BUDGET = 24 * 1024 * 1024;  // leave room in the 64 MiB heap for Qt and JS
 static const int MAX_MESSAGE = 24 * 1024 * 1024;  // refuse anything bigger than this
 
 // Case-insensitive membership in a comma-separated header value ("keep-alive, Upgrade").
@@ -148,12 +150,20 @@ void DirectSocket::onEncrypted()
 
 void DirectSocket::onReadyRead()
 {
+    if (m_closeReceived) {
+        m_socket->readAll();
+        return;  // the close handshake is complete; only the socket drain remains
+    }
     m_in += m_socket->readAll();
     if (m_state == Handshake) {
         const int end = m_in.indexOf("\r\n\r\n");
         if (end < 0) {
-            if (m_in.size() > 16384)
+            if (m_in.size() > MAX_HEADER)
                 finish(-1, QLatin1String("bad handshake"));
+            return;
+        }
+        if (end > MAX_HEADER - 4) {
+            finish(-1, QLatin1String("bad handshake"));
             return;
         }
         const QByteArray head = m_in.left(end);
@@ -163,9 +173,10 @@ void DirectSocket::onReadyRead()
         const QList<QByteArray> lines = head.split('\n');
         const QList<QByteArray> status = lines.isEmpty() ? QList<QByteArray>()
                                                         : lines.first().trimmed().split(' ');
-        bool upgraded = status.size() >= 2 && status.at(0).startsWith("HTTP/") &&
+        const bool upgraded = status.size() >= 2 && status.at(0).startsWith("HTTP/") &&
                         status.at(1) == "101";
         bool accepted = false, hasUpgrade = false, hasConnectionUpgrade = false;
+        bool unsolicitedSelection = false;
         for (int i = 1; i < lines.size(); ++i) {
             const QByteArray line = lines.at(i).trimmed();
             const int colon = line.indexOf(':');
@@ -179,8 +190,10 @@ void DirectSocket::onReadyRead()
                 hasUpgrade = headerHasToken(value, "websocket");
             else if (name == "connection")
                 hasConnectionUpgrade = headerHasToken(value, "upgrade");
+            else if (name == "sec-websocket-extensions" || name == "sec-websocket-protocol")
+                unsolicitedSelection = true;
         }
-        if (!upgraded || !accepted || !hasUpgrade || !hasConnectionUpgrade) {
+        if (!upgraded || !accepted || !hasUpgrade || !hasConnectionUpgrade || unsolicitedSelection) {
             finish(-1, QLatin1String("server refused the WebSocket: ") +
                            QString::fromLatin1(lines.isEmpty() ? QByteArray() : lines.first().trimmed()));
             return;
@@ -205,6 +218,10 @@ void DirectSocket::processFrames()
         }
         if (got == 0)
             return;
+        if (f.opcode >= 8 && (!f.fin || f.length > 125)) {
+            finish(1002, QLatin1String("bad control frame"));
+            return;
+        }
         if (f.length > (unsigned long long)MAX_MESSAGE) {
             finish(1009, QLatin1String("message too big"));
             return;
@@ -217,10 +234,6 @@ void DirectSocket::processFrames()
         if (f.masked) {
             // RFC 6455 5.1: a client must fail the connection on a masked server frame.
             finish(1002, QLatin1String("masked server frame"));
-            return;
-        }
-        if (f.opcode >= 8 && (!f.fin || payload.size() > 125)) {
-            finish(1002, QLatin1String("bad control frame"));
             return;
         }
         if (m_state != Open && f.opcode < 8)
@@ -251,11 +264,10 @@ void DirectSocket::processFrames()
                     return;
                 m_state = Closing;
                 emit connectedChanged();
+            }
+            if (m_state == Closing && m_closeReceived && m_socket) {
                 m_closeTimer.start();
-                if (m_socket)
-                    m_socket->disconnectFromHost();
-            } else {
-                finish(code, reason);
+                m_socket->disconnectFromHost();
             }
             return;
         }
@@ -270,6 +282,7 @@ void DirectSocket::processFrames()
                 return;
             }
             if (f.fin) {
+                payload.clear();
                 deliver(m_fragment);
                 m_fragment.clear();
                 m_fragmentOpcode = 0;
@@ -343,6 +356,18 @@ void DirectSocket::deliver(const QByteArray &payload)
             text.truncate((int)n);
         // n == 0: not JSON we understand; pass it on untouched and let JS decide.
     }
+    // QByteArray can retain its original allocation after slimming. Count each
+    // live backing buffer once, plus up to one UTF-16 code unit per UTF-8 byte.
+    qint64 live = (qint64)m_in.capacity() + m_fragment.capacity()
+                  + m_zpending.capacity() + text.capacity();
+    if (payload.constData() != m_fragment.constData() && payload.constData() != text.constData())
+        live += payload.capacity();
+    if (m_fragment.constData() == text.constData())
+        live -= text.capacity();
+    if (live + 2LL * (text.size() + 1) > DELIVERY_BUDGET) {
+        finish(1009, QLatin1String("message too big to deliver"));
+        return;
+    }
     emit message(QString::fromUtf8(text.constData(), text.size()));
 }
 
@@ -397,8 +422,10 @@ void DirectSocket::onSslErrors(const QList<QSslError> &errors)
     m_lastError = errors.isEmpty() ? QLatin1String("TLS error") : errors.first().errorString();
 }
 
-void DirectSocket::onError(QAbstractSocket::SocketError)
+void DirectSocket::onError(QAbstractSocket::SocketError error)
 {
+    if (error == QAbstractSocket::RemoteHostClosedError && m_closeReceived)
+        return;  // disconnected() will report the peer's close code
     if (m_lastError.isEmpty() && m_socket)
         m_lastError = m_socket->errorString();
     finish(-1, m_lastError);
