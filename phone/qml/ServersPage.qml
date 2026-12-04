@@ -139,6 +139,19 @@ Page {
 
     Text {
         textFormat: Text.PlainText
+        visible: page.client && page.client.bootstrapped && page.client.stopped !== ""
+                 && page.client.guildModel.count === 0
+        anchors.centerIn: parent
+        width: parent.width - 48
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        text: "Connection stopped.\nTap the retry pill above."
+        color: platformStyle.colorNormalMid
+        font.pixelSize: T.fontNormal
+    }
+
+    Text {
+        textFormat: Text.PlainText
         visible: page.client && page.client.bootstrapped && !page.client.ready
                  && page.client.stopped === "" && page.client.guildModel.count === 0
         anchors.centerIn: parent
