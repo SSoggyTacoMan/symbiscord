@@ -112,7 +112,13 @@ Item {
         if (url.indexOf("://") < 0) url = "https://" + url;
         url = url.replace(/\/+$/, "");
         key = U.trim(key);
-        if (url !== relayUrl || key !== relayKey) connectionId++;
+        if (url !== relayUrl || key !== relayKey) {
+            connectionId++;
+            // In-flight history from the old connection is now rejected; don't leave
+            // its loading state behind.
+            loadingMessages = false;
+            loadingOlder = false;
+        }
         relayUrl = url;
         relayKey = key;
         setSetting("relayUrl", relayUrl);
@@ -810,8 +816,9 @@ Item {
             loadingOlder = false;
             loadingMessages = true;
             var gen = cid;
+            var conn = connectionId;
             request("GET", "/messages?channel=" + cid + "&limit=50", null, function (status, d) {
-                if (client.currentChannel !== gen) return;
+                if (client.currentChannel !== gen || client.connectionId !== conn) return;
                 client.loadingMessages = false;
                 if (status === 200 && d) {
                     S.cache[cid] = [];
@@ -836,8 +843,9 @@ Item {
         }
         if (!last) return;
         var cid = currentChannel;
+        var conn = connectionId;
         request("GET", "/messages?channel=" + cid + "&after=" + last.mid + "&limit=100", null, function (status, d) {
-            if (status !== 200 || !d || client.currentChannel !== cid) return;
+            if (status !== 200 || !d || client.currentChannel !== cid || client.connectionId !== conn) return;
             if (d.gap) {
                 S.cache[cid] = [];
                 client.addToCache(cid, d.messages);
@@ -856,8 +864,9 @@ Item {
         if (first.sendState !== "") return;
         loadingOlder = true;
         var cid = currentChannel;
+        var conn = connectionId;
         request("GET", "/messages?channel=" + cid + "&before=" + first.mid + "&limit=40", null, function (status, d) {
-            if (client.currentChannel !== cid) return;   // switched away while loading
+            if (client.currentChannel !== cid || client.connectionId !== conn) return;   // switched away or connection changed while loading
             client.loadingOlder = false;
             if (status !== 200 || !d) return;
             client.moreBefore = !!d.more_before;
