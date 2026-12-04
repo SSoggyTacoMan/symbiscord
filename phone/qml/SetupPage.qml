@@ -107,7 +107,8 @@ Page {
                     page.modeChanged = page.modeChanged || !page.client.direct;
                     page.client.setMode("direct");
                     page.connectNow();
-                    saveTimer.start();
+                    if (page.firstRun || page.modeChanged) page.app.goHome();
+                    else saveTimer.start();
                 }
             }
 
@@ -163,7 +164,8 @@ Page {
                             page.client.saveRelay(urlField.text, keyField.text);
                             page.busy = true;          // no second test during the pause
                             page.connectNow();
-                            saveTimer.start();
+                            if (page.firstRun || page.modeChanged) page.app.goHome();
+                            else saveTimer.start();
                         }
                     });
                 }

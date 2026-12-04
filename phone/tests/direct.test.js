@@ -925,6 +925,51 @@ test("GUILD_CREATE without members fetches our roles before building the tree", 
     assert.deepEqual(g.channels.map((c) => c.name), ["staff-only"]);
 });
 
+test("a repeated GUILD_CREATE for a known guild installs its new channels", () => {
+    const gid = "200000000000000098", one = "300000000000000097", two = "300000000000000096";
+    const pending = [];
+    const d = boot({ routes: [(r) => {
+        if (r.url.endsWith("/users/@me/guilds/" + gid + "/member")) pending.push(r.cb);
+    }] });
+    const frame = (channels) => ({
+        id: gid,
+        properties: { name: "Known Server" },
+        roles: [{ id: gid, name: "@everyone", permissions: String(1024 | 65536), position: 0, color: 0 }],
+        channels: channels,
+    });
+    d.dispatch("GUILD_CREATE", frame([{ id: one, type: 0, name: "one" }]));
+    assert.equal(pending.length, 1, "roles are fetched for the first create");
+    pending.shift()(403, JSON.stringify({ message: "no member" }));
+    let g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
+    assert.deepEqual(g.channels.map((c) => c.name), ["one"]);
+
+    // A second full GUILD_CREATE (e.g. after a reconnect) carries a new channel while
+    // the self member is still unknown; it must not be dropped because the guild exists.
+    d.dispatch("GUILD_CREATE", frame([{ id: two, type: 0, name: "two" }]));
+    g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
+    assert.ok(g.channels.some((c) => c.name === "two"), "new channel is installed at once");
+    assert.equal(pending.length, 1);
+    pending.shift()(403, JSON.stringify({ message: "no member" }));
+    g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
+    assert.ok(g.channels.some((c) => c.name === "two"), "still there after the role fetch");
+});
+
+test("a deleted channel is dropped from the gateway subscription", () => {
+    const d = boot();
+    d.req("GET", "/messages?channel=" + GENERAL);   // subscribes before the history request
+    assert.deepEqual(d.env.gwSent.filter((p) => p.op === 37).pop().d.subscriptions[GUILD].channels[GENERAL],
+                     [[0, 99]]);
+    d.dispatch("CHANNEL_DELETE", { id: GENERAL, guild_id: GUILD });
+    d.dispatch("GUILD_CREATE", {
+        id: GUILD,
+        properties: { name: "Test Server" },
+        roles: readyPayload().guilds[0].roles,
+        channels: [],
+    });
+    const sub = d.env.gwSent.filter((p) => p.op === 37).pop().d.subscriptions[GUILD];
+    assert.ok(!sub.channels || !sub.channels[GENERAL], "no subscription for the deleted channel");
+});
+
 test("full history pages still indicate older history after a racing delete", () => {
     const d = boot();
     const start = Date.UTC(2026, 11, 3, 13);

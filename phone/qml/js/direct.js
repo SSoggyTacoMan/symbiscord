@@ -740,9 +740,10 @@ function addGuildChannels(g) {
 // channel tree is built: role-gated channels depend on those roles.
 function fetchSelfMember(g) {
     pendingGuilds[g.id] = g;
-    // The channels are unreadable until the guild is installed. Put them in the
-    // channel map now so subsequent gateway updates and deletes win.
-    if (!own(guilds, g.id)) addGuildChannels(g);
+    // Add the snapshot's channels now (also for an already-known guild: a repeated
+    // GUILD_CREATE can carry new or renamed channels) so later gateway updates and
+    // deletes win while the roles are fetched.
+    addGuildChannels(g);
     g.channels = [];
     api("GET", "/users/@me/guilds/" + g.id + "/member", null, function (err, m) {
         if (!token || pendingGuilds[g.id] !== g) return;
@@ -1288,6 +1289,8 @@ function accountSeen(uid) {
         sessionGen++;       // drop REST replies that still belong to the old account
         store.reset();
         resetSession();
+        members = {};
+        membersCount = 0;
         hub.reset();        // never replay the previous account's events
     }
     E.kvSet("account_id", uid);
@@ -1640,7 +1643,7 @@ function subscribeAll() {
         if (!own(guilds, gid) || guilds[gid].unavailable) continue;
         subs[gid] = { typing: true, threads: false, activities: false, member_updates: false };
         var cid = subscribed[gid];
-        if (cid) { subs[gid].channels = {}; subs[gid].channels[cid] = [[0, 99]]; }
+        if (cid && channels[cid]) { subs[gid].channels = {}; subs[gid].channels[cid] = [[0, 99]]; }
         any = true;
     }
     if (any && gw.state === "open") gwSend({ op: 37, d: { subscriptions: subs } });
@@ -1760,6 +1763,8 @@ function dispatch(t, d) {
         break;
     case "CHANNEL_DELETE":
         delete channels[d.id];
+        for (var sg in subscribed)
+            if (own(subscribed, sg) && subscribed[sg] === d.id) delete subscribed[sg];
         hub.publish("tree", {});
         break;
     case "GUILD_ROLE_CREATE":

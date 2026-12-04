@@ -77,6 +77,7 @@ Page {
                 anchors.right: badge.left; anchors.rightMargin: platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 text: name
+                elide: Text.ElideRight
                 // No `mode` passed: ListItemText would overwrite this binding on press.
                 color: item.mode === "pressed" ? platformStyle.colorPressed
                      : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid

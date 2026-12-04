@@ -46,6 +46,7 @@ Page {
     ContextMenu {
         id: msgMenu
         property string author: ""
+        property string authorId: ""
         property string body: ""
         property string mid: ""
         property string nonce: ""
@@ -69,12 +70,24 @@ Page {
             MenuItem {
                 text: "Open link"
                 visible: msgMenu.link !== ""
-                onClicked: Qt.openUrlExternally(msgMenu.link)
+                onClicked: {
+                    if (!Qt.openUrlExternally(msgMenu.link))
+                        page.app.toast("Couldn't open the link.");
+                }
             }
             MenuItem {
                 text: "Mention " + msgMenu.author
                 visible: msgMenu.sendState === "" && !msgMenu.systemMsg
-                onClicked: { composer.text = composer.text + "@" + msgMenu.author.replace(/\s/g, "") + " "; composer.forceActiveFocus(); }
+                onClicked: {
+                    // @Name only resolves for single-token names; use the raw Discord
+                    // mention for names with spaces so the ping still works.
+                    var id = msgMenu.authorId;
+                    var token = (/\s/.test(msgMenu.author) && /^\d{1,20}$/.test(id))
+                        ? "<@" + id + ">"
+                        : "@" + msgMenu.author.replace(/\s/g, "");
+                    composer.text = composer.text + token + " ";
+                    composer.forceActiveFocus();
+                }
             }
             MenuItem {
                 text: "Retry sending"
@@ -92,6 +105,7 @@ Page {
     function openMenu(i) {
         var m = client.messageModel.get(i);
         msgMenu.author = m.author;
+        msgMenu.authorId = m.authorId;
         msgMenu.body = m.body;
         msgMenu.mid = m.mid;
         msgMenu.nonce = m.nonce;
@@ -226,6 +240,8 @@ Page {
         MouseArea {
             id: prevArea
             width: 48; height: parent.height
+            enabled: page.client && page.client.neighbor(-1) !== ""
+            opacity: enabled ? 1 : 0.25
             onClicked: page.hop(-1)
             Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "‹"; color: prevArea.pressed ? platformStyle.colorNormalLight : platformStyle.colorNormalDark; font.pixelSize: 34 }
         }
@@ -261,6 +277,8 @@ Page {
             id: nextArea
             anchors.right: parent.right
             width: 48; height: parent.height
+            enabled: page.client && page.client.neighbor(1) !== ""
+            opacity: enabled ? 1 : 0.25
             onClicked: page.hop(1)
             Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "›"; color: nextArea.pressed ? platformStyle.colorNormalLight : platformStyle.colorNormalDark; font.pixelSize: 34 }
         }
@@ -339,7 +357,7 @@ Page {
         anchors.verticalCenter: swiper.verticalCenter
         x: 12
         opacity: Math.min(1, -swiper.contentX / 80)
-        visible: opacity > 0
+        visible: opacity > 0 && page.client && page.client.neighbor(-1) !== ""
         text: "‹ prev"
         color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
     }
@@ -348,7 +366,7 @@ Page {
         anchors.verticalCenter: swiper.verticalCenter
         anchors.right: parent.right; anchors.rightMargin: 12
         opacity: Math.min(1, swiper.contentX / 80)
-        visible: opacity > 0
+        visible: opacity > 0 && page.client && page.client.neighbor(1) !== ""
         text: "next ›"
         color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
     }
@@ -391,13 +409,45 @@ Page {
             color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
-        Button { width: parent.width; text: "Retry now"; onClicked: page.client.start() }
+        Button { width: parent.width; visible: !(page.client && page.client.directBroken); text: "Retry now"; onClicked: page.client.start() }
         Button { width: parent.width; text: "Connection settings"; onClicked: page.app.openSetup(false) }
     }
 
     Column {
-        visible: page.client && page.client.bootstrapped && !page.client.loadingMessages
+        visible: page.client && page.client.messagesFailed && !page.client.loadingMessages
                  && page.client.messageModel.count === 0
+        anchors.centerIn: swiper
+        width: parent.width - 48
+        spacing: 12
+        Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: "Couldn't load this channel."
+            color: platformStyle.colorNormalLight
+            font.pixelSize: T.fontLarge
+            font.bold: true
+        }
+        Text {
+            textFormat: Text.PlainText
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            text: "Check the connection and try again."
+            color: platformStyle.colorNormalMid
+            font.pixelSize: T.fontSmall
+        }
+        Button {
+            width: parent.width
+            text: "Try again"
+            onClicked: page.client.openChannel(page.client.currentChannel, true)
+        }
+    }
+
+    Column {
+        visible: page.client && page.client.bootstrapped && !page.client.loadingMessages
+                 && !page.client.messagesFailed && page.client.messageModel.count === 0
         anchors.centerIn: swiper
         spacing: 8
         Text {

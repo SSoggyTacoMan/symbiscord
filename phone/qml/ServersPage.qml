@@ -64,6 +64,7 @@ Page {
                 anchors.right: badge.left; anchors.rightMargin: platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 text: name
+                elide: Text.ElideRight
                 // Unread servers in the full light colour, read ones a step back.
                 // No `mode` passed: ListItemText would overwrite this binding on press.
                 color: item.mode === "pressed" ? platformStyle.colorPressed
@@ -119,7 +120,7 @@ Page {
             color: platformStyle.colorNormalMid
             font.pixelSize: T.fontSmall
         }
-        Button { width: parent.width; text: "Retry now"; onClicked: page.client.start() }
+        Button { width: parent.width; visible: !(page.client && page.client.directBroken); text: "Retry now"; onClicked: page.client.start() }
         Button { width: parent.width; text: "Connection settings"; onClicked: page.app.openSetup(false) }
     }
 
@@ -139,7 +140,7 @@ Page {
     Text {
         textFormat: Text.PlainText
         visible: page.client && page.client.bootstrapped && !page.client.ready
-                 && page.client.guildModel.count === 0
+                 && page.client.stopped === "" && page.client.guildModel.count === 0
         anchors.centerIn: parent
         width: parent.width - 48
         horizontalAlignment: Text.AlignHCenter

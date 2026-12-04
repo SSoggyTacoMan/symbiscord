@@ -41,6 +41,7 @@ Item {
 
     // ---- conversation ------------------------------------------------------
     property bool loadingMessages: false
+    property bool messagesFailed: false
     property bool loadingOlder: false
     property bool moreBefore: false
     property string typingText: ""
@@ -118,6 +119,20 @@ Item {
             // its loading state behind.
             loadingMessages = false;
             loadingOlder = false;
+            // A different relay address can be a different Discord account: don't show
+            // its channels the previous account's drafts. A key correction keeps them.
+            if (url !== relayUrl) {
+                S.drafts = {};
+                setSetting("drafts", "");
+            }
+            // Sends that were in flight belonged to the old relay. Never flush them
+            // automatically through a possibly different account; leave them for the
+            // user to retry or discard.
+            outboxGen++;
+            for (var i = 0; i < S.outbox.length; i++) {
+                S.outbox[i].state = "failed";
+                setSendState(S.outbox[i].nonce, "failed", "Not sent: connection changed. Tap to retry.");
+            }
         }
         relayUrl = url;
         relayKey = key;
@@ -150,6 +165,7 @@ Item {
         S.typing = {};
         S.outbox = [];
         S.drafts = {};
+        S.lastTypingSent = 0;
         setSetting("drafts", "");
         guildModel.clear();
         channelModel.clear();
@@ -163,6 +179,7 @@ Item {
         typingText = "";
         rateNote = "";
         loadingMessages = false;
+        messagesFailed = false;
         loadingOlder = false;
         moreBefore = false;
         pendingChannel = "";
@@ -194,6 +211,7 @@ Item {
         currentChannelName = last.channelName;
         currentChannelPrefix = last.channelPrefix !== undefined ? last.channelPrefix : "#";
         loadingMessages = true;
+        messagesFailed = false;
         pendingChannel = last.channel;
     }
 
@@ -275,7 +293,9 @@ Item {
             else if (d.me && !d.me.id) { ok = true; msg = "Connected. Next: sign in to Discord."; }
             else if (!d.ready) { ok = true; msg = "Connected. The relay is still logging in to Discord."; }
             else { ok = true; msg = "Connected as " + d.me.name + "."; }
-            if (!ok) native.setRelayUrl(previous);   // don't leave the pin on an untested host
+            // Restore the saved host either way: the setup page calls saveRelay() on
+            // success, and an abandoned test must not leave the pin on an unsaved host.
+            native.setRelayUrl(previous);
             cb(ok, msg);
         }, 8000, url, key);
     }
@@ -380,6 +400,7 @@ Item {
             S.typing = {};
             S.drafts = {};
             S.outbox = [];
+            S.lastTypingSent = 0;
             setSetting("drafts", "");           // the next account must not see these
             outboxGen++;                        // pending 429 retries belong to no one
             guildModel.clear();
@@ -394,6 +415,7 @@ Item {
             typingText = "";
             rateNote = "";
             loadingMessages = false;
+            messagesFailed = false;
             loadingOlder = false;
             moreBefore = false;
             pendingChannel = "";
@@ -430,6 +452,7 @@ Item {
             currentTopic = "";
             messageModel.clear();
             loadingMessages = false;
+            messagesFailed = false;
             loadingOlder = false;
             moreBefore = false;
         }
@@ -441,6 +464,7 @@ Item {
             if (S.channels[p]) openChannel(p);
             else {
                 loadingMessages = false;
+                messagesFailed = false;
                 channelGone();
             }
         }
@@ -514,6 +538,13 @@ Item {
     }
 
     function failConnection(status) {
+        if (directBroken) {
+            // The in-app relay failed to load: retrying cannot fix this build.
+            connState = "offline";
+            connDetail = "Direct mode didn't start";
+            ready = false;
+            return;
+        }
         if (status === 401) {
             connState = "auth";
             connDetail = "The relay rejected the key.";
@@ -779,7 +810,8 @@ Item {
         }
         // Re-attach pending sends for this channel so nothing typed is ever lost.
         for (var j = 0; j < S.outbox.length; j++)
-            if (S.outbox[j].channel === currentChannel) appendPending(S.outbox[j], S.outbox[j].state || "queued", "");
+            if (S.outbox[j].channel === currentChannel)
+                appendPending(S.outbox[j], S.outbox[j].state || "queued", S.outbox[j].sendNote || "");
         reloaded();
         scheduleRead();     // opening a channel clears its unread state without a scroll
     }
@@ -806,6 +838,7 @@ Item {
         var cached = S.cache[cid];
         if (cached && cached.length && !force) {
             loadingMessages = false;
+            messagesFailed = false;
             loadingOlder = false;
             fillModel(cached);                 // instant: show what we had...
             moreBefore = true;
@@ -815,18 +848,21 @@ Item {
             moreBefore = false;
             loadingOlder = false;
             loadingMessages = true;
+            messagesFailed = false;
             var gen = cid;
             var conn = connectionId;
             request("GET", "/messages?channel=" + cid + "&limit=50", null, function (status, d) {
                 if (client.currentChannel !== gen || client.connectionId !== conn) return;
                 client.loadingMessages = false;
                 if (status === 200 && d) {
+                    client.messagesFailed = false;
                     S.cache[cid] = [];
                     client.addToCache(cid, d.messages);
                     client.moreBefore = !!d.more_before;
                     client.fillModel(d.messages);
                     client.scheduleRead();
                 } else {
+                    client.messagesFailed = true;
                     client.notice(status === 0 ? "Couldn't load messages, will retry when online"
                                                : "Couldn't load messages (" + status + ")");
                 }
@@ -930,11 +966,12 @@ Item {
 
     function setSendState(nonce, state, note) {
         var i = indexOfNonce(nonce);
-        if (i < 0) return;
-        messageModel.setProperty(i, "sendState", state);
-        messageModel.setProperty(i, "sendNote", note);
+        if (i >= 0) {
+            messageModel.setProperty(i, "sendState", state);
+            messageModel.setProperty(i, "sendNote", note);
+        }
         for (var j = 0; j < S.outbox.length; j++)
-            if (S.outbox[j].nonce === nonce) S.outbox[j].state = state;
+            if (S.outbox[j].nonce === nonce) { S.outbox[j].state = state; S.outbox[j].sendNote = note; }
     }
 
     function dropFromOutbox(nonce) {

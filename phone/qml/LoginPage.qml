@@ -45,7 +45,7 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "New QR code"; onClicked: page.renew() }
-            MenuItem { text: "Sign in with a token"; visible: page.direct; onClicked: page.showToken = true }
+            MenuItem { text: "Sign in with a token"; visible: page.direct; onClicked: { page.tokenError = ""; page.showToken = true; } }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
@@ -78,6 +78,11 @@ Page {
     }
 
     function renew() {
+        if (page.client && page.client.directBroken) {
+            qrState = "failed";
+            error = "Direct mode didn't start: this build's in-app relay failed to load. Use relay mode in Connection settings.";
+            return;
+        }
         showToken = false;                 // a fresh QR is now the active sign-in method
         tokenPending = false;
         qrState = "starting";
@@ -103,6 +108,11 @@ Page {
     onStatusChanged: {
         if (status !== PageStatus.Active) return;
         autoRenewals = 0;
+        if (client && client.directBroken) {
+            qrState = "failed";
+            error = "Direct mode didn't start: this build's in-app relay failed to load. Use relay mode in Connection settings.";
+            return;
+        }
         // Signed in while another page was on top (e.g. Connection settings): leave.
         if (client && client.signedIn) {
             qrState = "done";
@@ -115,7 +125,8 @@ Page {
     Timer {
         interval: 2000
         repeat: true
-        running: page.status === PageStatus.Active && page.qrState !== "done" && Qt.application.active
+        running: page.status === PageStatus.Active && page.qrState !== "done"
+                 && !(page.client && page.client.directBroken) && Qt.application.active
         onTriggered: page.poll()
     }
 
@@ -188,10 +199,22 @@ Page {
                     : page.qrState === "preparing" ? "Making a sign-in key on this phone. The first time this takes up to a minute…"
                     : "Getting a code from Discord…"
             }
+            Text {
+                textFormat: Text.PlainText
+                visible: page.qrState === "qr" && page.expiresIn > 0
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: "Code expires in " + (page.expiresIn >= 60
+                        ? Math.floor(page.expiresIn / 60) + ":" + (page.expiresIn % 60 < 10 ? "0" : "") + (page.expiresIn % 60)
+                        : page.expiresIn + " s")
+                color: platformStyle.colorNormalMid
+                font.pixelSize: platformStyle.fontSizeSmall
+            }
 
             Button {
                 width: parent.width
-                visible: page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed"
+                visible: (page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed")
+                         && !(page.client && page.client.directBroken)
                 text: "New QR code"
                 onClicked: { page.autoRenewals = 0; page.renew(); }
             }
@@ -199,8 +222,9 @@ Page {
                 width: parent.width
                 visible: page.direct && !page.showToken
                          && (page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed")
+                         && !(page.client && page.client.directBroken)
                 text: "Sign in with a token"
-                onClicked: { page.showToken = true; tokenField.forceActiveFocus(); }
+                onClicked: { page.tokenError = ""; page.showToken = true; tokenField.forceActiveFocus(); }
             }
             Button {
                 width: parent.width
@@ -256,6 +280,7 @@ Page {
                 Button {
                     width: parent.width
                     text: "Use a QR code instead"
+                    enabled: !page.signingIn
                     onClicked: { page.autoRenewals = 0; page.renew(); }
                 }
             }
