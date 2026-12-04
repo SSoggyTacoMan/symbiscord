@@ -145,7 +145,7 @@ Page {
         width: parent.width - 48
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: "Connection stopped.\nTap the retry pill above."
+        text: "Connection stopped.\nA Discord message was too large for this phone."
         color: platformStyle.colorNormalMid
         font.pixelSize: T.fontNormal
     }

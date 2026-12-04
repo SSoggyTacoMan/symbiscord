@@ -831,6 +831,37 @@ test("1009 at launch answers the waiting /bootstrap at once, with the reason", (
     assert.match(r.data.stopped, /too big/);
 });
 
+test("a late build lookup leaves a startup 1009 halted until another /bootstrap", () => {
+    const { ctx, emoji } = load();
+    const env = makeEnv({ kv: { token: TOKEN } });
+    env.emoji = emoji;
+    ctx.init(env);
+    const lookup = env.calls.find((r) => r.url === "https://discord.com/login");
+    assert.ok(lookup, "the build lookup is pending");
+
+    let bootstrap;
+    ctx.request("GET", "/bootstrap", null, (status, data) => { bootstrap = data; }, 20000);
+    assert.equal(env.gwOpened.length, 1);
+    ctx.gwOpened();
+    ctx.gwClosed(1009, "message too big to deliver");
+    env.flush();
+    assert.match(bootstrap.stopped, /too big/);
+
+    lookup.cb(200, '<script src="/assets/sentry.ab12cd.js"></script>');
+    env.calls.find((r) => r.url === "https://static.discord.com/assets/sentry.ab12cd.js")
+        .cb(200, 'x={buildNumber:"512345",y:1}');
+    env.flush();
+    assert.equal(env.kv.build, "512345", "the lookup still updates the build number");
+    assert.equal(env.gwOpened.length, 1, "the lookup must not reconnect the halted gateway");
+    ctx.request("GET", "/health", null, (status, data) => {
+        assert.equal(data.stopped, bootstrap.stopped);
+    });
+    env.flush();
+
+    ctx.request("GET", "/bootstrap", null, () => {}, 20000);
+    assert.equal(env.gwOpened.length, 2, "another bootstrap can still retry");
+});
+
 test("stopping the gateway when its socket reports closed at once schedules no reconnect", () => {
     const d = boot();
     const { env, ctx } = d;

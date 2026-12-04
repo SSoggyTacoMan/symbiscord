@@ -2477,7 +2477,7 @@ function init(env) {
     loadBuildNumber(function () {
         if (gen !== sessionGen) return;    // direct mode was left while this was in flight
         applyIdentity();
-        if (token) gwConnect();
+        if (token && !gw.halted) gwConnect();  // /bootstrap may have already connected and halted
     });
 }
 

@@ -14,7 +14,7 @@ Rectangle {
                          : mode === "offline" ? "Offline"
                          : mode === "auth" ? "Bad relay key"
                          : mode === "discord" ? "Discord reconnecting…"
-                         : mode === "stopped" ? "Stopped · tap to retry"
+                         : mode === "stopped" ? "Connection stopped"
                          : ""
 
     width: label === "" ? 0 : txt.paintedWidth + 28
@@ -38,14 +38,6 @@ Rectangle {
             NumberAnimation { to: 0.2; duration: 500 }
             NumberAnimation { to: 1.0; duration: 500 }
         }
-    }
-    // Direct mode stops retrying after a message too big for the phone (each retry
-    // would be a fresh IDENTIFY); a tap asks for the server list, which tries once more.
-    MouseArea {
-        anchors.fill: parent
-        anchors.margins: -10       // the pill is small; give the finger some room
-        enabled: pill.mode === "stopped"
-        onClicked: pill.client.bootstrap(null)
     }
     Text {
         id: txt
