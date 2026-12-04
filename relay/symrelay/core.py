@@ -265,7 +265,8 @@ class Relay:
             return {"messages": newer}
 
         latest = self.store.latest(channel_id, limit)
-        more = len(latest) == limit or (bool(latest) and int(latest[0]["id"]) > floor)
+        # floor 0: Discord already gave us the channel's oldest message (a short channel).
+        more = len(latest) == limit or (floor != 0 and (not latest or int(latest[0]["id"]) >= floor))
         return {"messages": latest, "more_before": more}
 
     # ------------------------------------------------------------------ actions

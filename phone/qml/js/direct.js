@@ -1602,6 +1602,7 @@ function gwClosed(code, reason) {
         gw.halted = "message too big (" + reason + ")";
         E.log("direct: gateway closed (1009 " + reason + "), not retrying on a timer");
         hub.publish("status", { ready: false, stopped: gw.halted });
+        flushBootstrapWaiters();   // a launch waiting for READY hears "stopped" now
         return;
     }
     var delay;

@@ -819,6 +819,18 @@ test("a typed token Discord refuses: /bootstrap and /login say why", () => {
     assert.equal(d.env.kv.token, undefined, "the refused token is not kept");
 });
 
+test("1009 at launch answers the waiting /bootstrap at once, with the reason", () => {
+    const d = boot({ ready: false });
+    const { env, ctx } = d;
+    const r = d.req("GET", "/bootstrap", null, 20000);
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    ctx.gwClosed(1009, "message too big to deliver");
+    env.advance(1);
+    assert.ok(r.done, "the launch must not wait out READY_WAIT");
+    assert.match(r.data.stopped, /too big/);
+});
+
 test("stopping the gateway when its socket reports closed at once schedules no reconnect", () => {
     const d = boot();
     const { env, ctx } = d;

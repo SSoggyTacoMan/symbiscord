@@ -76,6 +76,14 @@ async def test_messages_latest_before_after(env):
     assert newer == []
 
 
+async def test_short_channel_has_no_older_history(env):
+    client, _, backend = env
+    cid, msgs = next((c, m) for c, m in backend._history.items() if 0 < len(m) < 50)
+    body = await (await client.get(f"/messages?channel={cid}&limit=50", headers=H)).json()
+    assert len(body["messages"]) == len(msgs)
+    assert not body["more_before"], "a channel shorter than one page has nothing older"
+
+
 async def test_empty_channel_and_unknown_channel(env):
     client, *_ = env
     body = await (await client.get(f"/messages?channel={EMPTY}", headers=H)).json()
