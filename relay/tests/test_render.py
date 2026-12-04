@@ -1,5 +1,5 @@
 from symrelay.media import shrink
-from symrelay.render import Resolvers, to_html, to_text
+from symrelay.render import Resolvers, emojize, to_html, to_text
 
 R = Resolvers(user=lambda i: {1: "Aino"}.get(i), role=lambda i: "mods", channel=lambda i: "general")
 
@@ -13,6 +13,12 @@ def test_html_escapes_untrusted_input():
     out = to_html("<script>alert(1)</script> & <b>x</b>", R)
     assert "<script>" not in out and "&lt;script&gt;" in out and "&amp;" in out
     assert "<b>x</b>" not in out
+
+
+def test_emojize_preserves_custom_markup_next_to_shortcodes():
+    assert emojize(":thumbs_up:<:thumbs_up:123><a:thumbs_up:456>:thumbs_up:") == (
+        "👍<:thumbs_up:123><a:thumbs_up:456>👍"
+    )
 
 
 def test_html_markdown_subset():

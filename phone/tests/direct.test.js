@@ -1118,6 +1118,45 @@ test("react: PUT/DELETE on @me with the emoji encoded, validated", () => {
     assert.equal(d.env.calls.filter((c) => /\/reactions\//.test(c.url)).length, 2, "refused ones never reach Discord");
 });
 
+test("custom reactions match by ID across missing and changed names", () => {
+    const { d, theirs } = withMessages();
+    const event = (type, name) => d.dispatch(type, {
+        user_id: BOB, channel_id: GENERAL, message_id: theirs, emoji: { id: "777", name },
+    });
+    event("MESSAGE_REACTION_ADD", "renamed");
+    assert.deepEqual(lastEdit(d, theirs).reactions[1], { key: "renamed:777", label: ":renamed:", n: 2, me: true });
+    event("MESSAGE_REACTION_REMOVE", null);
+    assert.deepEqual(lastEdit(d, theirs).reactions[1], { key: "renamed:777", label: ":renamed:", n: 1, me: true });
+    event("MESSAGE_REACTION_REMOVE_EMOJI", "another_name");
+    assert.deepEqual(lastEdit(d, theirs).reactions.map((r) => r.key), ["👍"]);
+});
+
+test("history refreshes overlapping reactions without replaying deltas", () => {
+    const d = boot();
+    const id = snow(Date.UTC(2026, 11, 3, 13), 1);
+    const other = snow(Date.UTC(2026, 11, 3, 13), 2);
+    const path = "/messages?channel=" + GENERAL;
+    const pending = d.req("GET", path);
+    const page = d.env.calls.at(-1);
+    const emoji = { id: null, name: "👍" };
+    const snapshot = (count) => msg(id, GENERAL, ALICE, "first", { reactions: [{ emoji, count, me: false }] });
+    const react = (type) => d.dispatch(type, { channel_id: GENERAL, message_id: id, user_id: BOB, emoji });
+    react("MESSAGE_REACTION_ADD");
+    // The page already contains the addition.
+    page.cb(200, JSON.stringify([msg(other, GENERAL, ALICE, "second"), snapshot(2)]));
+    const refresh = d.env.calls.at(-1);
+    assert.ok(refresh.url.endsWith("/messages?limit=1&around=" + id));
+    react("MESSAGE_REACTION_REMOVE");
+    refresh.cb(200, JSON.stringify([snapshot(2)]));
+    const retry = d.env.calls.at(-1);
+    assert.notEqual(retry, refresh);
+    assert.equal(retry.url, refresh.url);
+    retry.cb(200, JSON.stringify([snapshot(1)]));
+    d.env.flush();
+    assert.deepEqual(pending.data.messages.map((m) => [m.id, m.reactions.map((r) => r.n)]), [[id, [1]], [other, []]]);
+    assert.deepEqual(d.run("GET", path).data.messages, pending.data.messages);
+});
+
 test("edit: only your own message, PATCH with mentions expanded, the phone sees it at once", () => {
     const { d, theirs, mine } = withMessages([(r) => r.method === "PATCH"
         ? [200, msg(mine, GENERAL, ME, r.body.content, { guild_id: GUILD, edited_timestamp: "2026-12-03T12:01:00+00:00" })]
@@ -1135,6 +1174,22 @@ test("edit: only your own message, PATCH with mentions expanded, the phone sees 
     assert.equal(d.run("POST", "/edit", { channel: GENERAL, message: mine, content: "  " }).data.error, "empty_message");
     assert.equal(d.run("POST", "/edit", { channel: GENERAL, content: "x" }).status, 400);
     assert.equal(d.env.calls.filter((c) => c.method === "PATCH").length, 1);
+});
+
+test("edit keeps reactions received while the PATCH was pending", () => {
+    const { d, mine } = withMessages();
+    const pending = d.req("POST", "/edit", { channel: GENERAL, message: mine, content: "fixed" });
+    const patch = d.env.calls.at(-1);
+    assert.equal(patch.method, "PATCH");
+    d.dispatch("MESSAGE_REACTION_ADD", {
+        channel_id: GENERAL, message_id: mine, user_id: BOB, emoji: { id: null, name: "👍" },
+    });
+    patch.cb(200, JSON.stringify(msg(mine, GENERAL, ME, "fixed", { reactions: [] })));
+    d.env.flush();
+    const updated = lastEdit(d, mine);
+    assert.equal(updated.text, "fixed");
+    assert.deepEqual(updated.reactions, [{ key: "👍", label: ":thumbs_up:", n: 1, me: false }]);
+    assert.deepEqual(pending.data.message, updated);
 });
 
 test("delete: only your own message; gone from history and the event log; 404 counts as done", () => {

@@ -65,7 +65,14 @@ def emojize(text: str) -> str:
     """:shortcode: (the names demojize shows on the phone) back to emoji, for sending."""
     if _emoji is None or ":" not in text:
         return text
-    return _emoji.emojize(text)
+    parts = []
+    start = 0
+    for token in CUSTOM_EMOJI_RE.finditer(text):
+        parts.append(_emoji.emojize(text[start:token.start()]))
+        parts.append(token.group())
+        start = token.end()
+    parts.append(_emoji.emojize(text[start:]))
+    return "".join(parts)
 
 
 def editable(raw: str) -> str:

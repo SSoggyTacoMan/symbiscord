@@ -13,7 +13,7 @@ import time
 
 from .core import BackendError, Relay
 from .highlight import HighlightInput
-from .render import Resolvers, avatar_path, editable, reaction, to_html, to_text
+from .render import Resolvers, apply_reaction, avatar_path, editable, reaction, to_html, to_text
 
 DISCORD_EPOCH_MS = 1420070400000
 ME_ID = 900000000000000001
@@ -235,12 +235,17 @@ class DemoBackend:
         self._history[channel_id].remove(self._find(channel_id, message_id))
 
     async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None:
-        self._find(channel_id, message_id)
+        msg = self._find(channel_id, message_id)
         assert self.relay is not None
         # What Discord's gateway would echo back to us.
         name, _, emoji_id = emoji.partition(":")
         entry = reaction(name, emoji_id or None, 1, False)
-        self.relay.ingest_reaction(channel_id, message_id, entry, 1 if on else -1, True)
+        if entry is not None:
+            delta = 1 if on else -1
+            reactions = apply_reaction(msg.get("reactions"), entry, delta, True)
+            history = self._history[channel_id]
+            history[history.index(msg)] = dict(msg, reactions=reactions)
+            self.relay.ingest_reaction(channel_id, message_id, entry, delta, True)
 
     async def set_status(self, status: str) -> None:
         self._status = status

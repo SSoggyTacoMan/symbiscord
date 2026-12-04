@@ -19,6 +19,7 @@ Page {
     property string editMid: ""         // your message being edited in the composer
     property string draftBeforeEdit: "" // the draft the edit pushed aside
     property bool editBusy: false
+    property int editSession: 0
     property int newBelow: 0
     property bool atBottom: true
     property int menuIndex: -1
@@ -258,6 +259,8 @@ Page {
     // ---- editing your own message in the composer
     function startEdit(mid, raw) {
         if (editMid === "") draftBeforeEdit = composer.text;
+        editSession++;
+        editBusy = false;
         editMid = mid;
         replyTo = "";
         replyAuthor = "";
@@ -268,6 +271,7 @@ Page {
     }
 
     function endEdit() {
+        editSession++;
         editMid = "";
         editBusy = false;
         setComposerText(draftBeforeEdit);
@@ -312,6 +316,7 @@ Page {
         saveDraft();
         channelId = cid;
         draftConnection = client.connectionId;
+        editSession++;
         editMid = "";
         editBusy = false;
         draftBeforeEdit = "";
@@ -347,9 +352,10 @@ Page {
                 return;
             }
             var mid = editMid;
+            var session = editSession;
             editBusy = true;
             client.editMessage(channelId, mid, composer.text, function (ok) {
-                if (page.editMid !== mid) return;
+                if (page.editSession !== session || page.editMid !== mid) return;
                 page.editBusy = false;
                 if (ok) page.endEdit();
             });

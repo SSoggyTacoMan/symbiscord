@@ -675,6 +675,7 @@ var ready = false;             // gateway session up
 var everReady = false;         // a READY arrived since sign-in
 var synced = {};               // channels whose latest page was fetched this session
 var floors = {};               // channel -> oldest id from which the cache is gap-free
+var historyFetches = [];       // in-flight pages whose reaction snapshots may race the gateway
 var sends = {};                // nonce -> {t, done, msg, err, waiters[]}
 var ackToken = null;
 var subscribed = {};           // guild id -> channel id subscribed to (op 37)
@@ -1016,13 +1017,26 @@ function reactionEntry(name, emojiId, count, me) {
     return { key: key, label: label, n: Math.max(0, count | 0), me: !!me };
 }
 
+function reactionIdentity(key) {
+    var custom = /^[\w~]+:(\d+)$/.exec(key);
+    return custom ? ":" + custom[1] : key;
+}
+
 function applyReaction(reactions, entry, delta, mine) {
     var out = [], hit = null, i;
+    var identity = reactionIdentity(entry.key);
     reactions = reactions || [];
     for (i = 0; i < reactions.length; i++) {
         var r = reactions[i];
         var c = { key: r.key, label: r.label, n: r.n, me: r.me };
-        if (c.key === entry.key) hit = c;
+        if (reactionIdentity(c.key) === identity) {
+            hit = c;
+            // Nameless events can identify a custom emoji but cannot rename it.
+            if (entry.key !== "_" + identity || entry.label !== ":emoji:") {
+                hit.key = entry.key;
+                hit.label = entry.label;
+            }
+        }
         out.push(c);
     }
     if (!hit) {
@@ -1038,6 +1052,17 @@ function applyReaction(reactions, entry, delta, mine) {
     var kept = [];
     for (i = 0; i < out.length; i++) if (out[i].n > 0) kept.push(out[i]);
     return kept;
+}
+
+function renderReactions(rx) {
+    var reactions = [];
+    rx = rx || [];
+    for (var i = 0; i < rx.length && reactions.length < MAX_REACTIONS; i++) {
+        var emoji = rx[i].emoji || {};
+        var item = reactionEntry(emoji.name, emoji.id, rx[i].count || 0, rx[i].me);
+        if (item) reactions.push(item);
+    }
+    return reactions;
 }
 
 function renderMsg(m) {
@@ -1082,13 +1107,6 @@ function renderMsg(m) {
             }
             embeds.push({ title: toText(title || "", r), text: snippet(toText(desc, r), 280), color: col });
         }
-    }
-    var reactions = [];
-    var rx = m.reactions || [];
-    for (var x = 0; x < rx.length && reactions.length < MAX_REACTIONS; x++) {
-        var re = rx[x].emoji || {};
-        var item = reactionEntry(re.name, re.id, rx[x].count || 0, rx[x].me);
-        if (item) reactions.push(item);
     }
     var reply = null;
     var refId = m.message_reference ? m.message_reference.message_id : null;
@@ -1135,7 +1153,7 @@ function renderMsg(m) {
         reply: reply,
         attachments: attachments,
         embeds: embeds,
-        reactions: reactions
+        reactions: renderReactions(m.reactions)
     };
     if (mine && !sysText) out.raw = editable(raw);
     return out;
@@ -1185,7 +1203,7 @@ function ingestEdit(msg) {
     hub.publish("edit", { channel: msg.channel, message: msg });
 }
 
-// core.ingest_reaction / ingest_reaction_clear: only messages we hold are updated.
+// Apply deltas to held messages and mark any overlapping history snapshots.
 function copyMsg(m) {
     var c = {}, k;
     for (k in m) if (own(m, k)) c[k] = m[k];
@@ -1193,18 +1211,23 @@ function copyMsg(m) {
 }
 
 function ingestReaction(cid, mid, entry, delta, mine) {
+    if (!entry) return;
+    noteHistoryReaction(cid, mid);
     var msg = store.get(cid, mid);
-    if (!entry || !msg) return;
+    if (!msg) return;
     var c = copyMsg(msg);          // published events keep the copy they were sent with
     c.reactions = applyReaction(msg.reactions, entry, delta, mine);
     ingestEdit(c);
 }
 
 function ingestReactionClear(cid, mid, key) {
+    noteHistoryReaction(cid, mid);
     var msg = store.get(cid, mid);
     if (!msg) return;
     var c = copyMsg(msg), keep = [], rs = msg.reactions || [];
-    for (var i = 0; i < rs.length; i++) if (key !== null && rs[i].key !== key) keep.push(rs[i]);
+    var identity = key === null ? null : reactionIdentity(key);
+    for (var i = 0; i < rs.length; i++)
+        if (identity !== null && reactionIdentity(rs[i].key) !== identity) keep.push(rs[i]);
     c.reactions = keep;
     ingestEdit(c);
 }
@@ -1455,6 +1478,7 @@ function resetSession() {
     pendingGuilds = {};
     synced = {};
     floors = {};
+    historyFetches = [];
     sends = {};
 }
 
@@ -1589,18 +1613,77 @@ function apiAnswer(cb) {
     };
 }
 
+function noteHistoryReaction(cid, mid) {
+    for (var i = 0; i < historyFetches.length; i++) {
+        var fetch = historyFetches[i];
+        if (fetch.cid === cid && (!fetch.before || sfCmp(mid, fetch.before) < 0))
+            fetch.changed[mid] = (fetch.changed[mid] || 0) + 1;
+    }
+}
+
 // Newest `limit` messages (before `before`), rendered, oldest first.
 function history(cid, limit, before, cb, retried) {
     var gen = sessionGen;
+    var fetch = { cid: cid, before: before, changed: {} };
+    historyFetches.push(fetch);
+
+    function untrack() {
+        var index = historyFetches.indexOf(fetch);
+        if (index >= 0) historyFetches.splice(index, 1);
+    }
+
+    function finish(err, page, count, oldest) {
+        untrack();
+        cb(err, page, count, oldest);
+    }
+
+    function reconcile(page, count, oldest, rounds) {
+        var dirty = [], out = [];
+        for (var i = 0; i < page.length; i++) {
+            var msg = page[i];
+            if (!msg || wasDeleted(cid, msg.id)) continue;
+            out.push(msg);
+            if (fetch.changed[msg.id]) dirty.push(i);
+        }
+        if (!dirty.length) return finish(null, out, count, oldest);
+        if (rounds >= 3)
+            return finish(new BackendError(502, "discord_error", "reactions changed while loading history"));
+
+        // A page may already include the gateway event. Get a new snapshot of
+        // just the affected messages; never apply those deltas to the page.
+        var remaining = dirty.length, failed = false;
+        function refresh(index) {
+            var msg = page[index], revision = fetch.changed[msg.id];
+            // User sessions fetch one message through the channel history route.
+            var path = "/channels/" + cid + "/messages?limit=1&around=" + msg.id;
+            api("GET", path, null, function (err, list) {
+                if (failed) return;
+                var raw = list && list[0];
+                if (wasDeleted(cid, msg.id)) page[index] = null;
+                else if (err || !raw || String(raw.id) !== msg.id) {
+                    failed = true;
+                    return finish(err || new BackendError(502, "discord_error", "missing history message"));
+                } else if (fetch.changed[msg.id] === revision) {
+                    msg.reactions = renderReactions(raw.reactions);
+                    delete fetch.changed[msg.id];
+                }
+                if (--remaining === 0) reconcile(page, count, oldest, rounds + 1);
+            });
+        }
+        for (var j = 0; j < dirty.length; j++) refresh(dirty[j]);
+    }
+
     var path = "/channels/" + cid + "/messages?limit=" + limit + (before ? "&before=" + before : "");
     api("GET", path, null, function (err, list) {
         if (err) {
-            if (err.status === 429 && !retried && err.retryAfter <= 5)
+            if (err.status === 429 && !retried && err.retryAfter <= 5) {
+                untrack();
                 return E.setTimeout(function () {
                     if (gen === sessionGen) history(cid, limit, before, cb, true);
                 }, err.retryAfter * 1000 + 100);
+            }
             if (err.status === 403) err = new BackendError(403, "forbidden", "you can't read this channel's history");
-            return cb(err);
+            return finish(err);
         }
         var out = [];
         list = list || [];
@@ -1613,7 +1696,7 @@ function history(cid, limit, before, cb, retried) {
             out.push(renderMsg(list[i]));
         }
         out.sort(function (a, b) { return sfCmp(a.id, b.id); });
-        cb(null, out, list.length, oldest);
+        reconcile(out, list.length, oldest, 0);
     });
 }
 
@@ -1664,6 +1747,8 @@ function editMessage(cid, mid, content, cb) {
             return cb(err);
         }
         var msg = renderMsg(m);
+        var held = store.get(cid, mid);
+        if (held) msg.reactions = held.reactions || [];
         ingestEdit(msg);
         cb(null, msg);
     });
@@ -2713,6 +2798,7 @@ function init(env) {
 // Leaving direct mode (switched to relay mode in settings): drop the sessions.
 function shutdown() {
     sessionGen++;
+    historyFetches = [];
     qr.serial++;               // a pending QR ticket exchange belongs to the old session
     gwStop();
     qrStop();

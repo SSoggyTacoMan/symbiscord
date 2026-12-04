@@ -13,11 +13,23 @@ import "js/pending.js" as Pending
 Item {
     id: backend
     visible: false
+    property bool stopped: false
 
     // ---- what Client.qml calls ----
     function request(method, path, body, cb, timeoutMs) { return D.request(method, path, body, cb, timeoutMs); }
     function imageUrl(path) { return D.imageUrl(path); }
-    function shutdown() { D.shutdown(); }
+    function shutdown() {
+        stopped = true;
+        D.shutdown();
+        for (var id in Pending.calls) {
+            if (!Pending.calls.hasOwnProperty(id)) continue;
+            var entry = Pending.calls[id];
+            if (entry.owner !== backend) continue;
+            clearTimeout(entry.guard);
+            delete Pending.calls[id];
+            native.httpAbort(Number(id));
+        }
+    }
 
     DirectSocket {
         id: gwSocket
@@ -106,10 +118,10 @@ Item {
     // Answers native request `id` through httpDone, or gives up after `ms`.
     function track(id, cb, ms) {
         if (!id) {
-            setTimeout(function () { cb(0, "", null); }, 0);
+            setTimeout(function () { if (!stopped) cb(0, "", null); }, 0);
             return;
         }
-        var entry = { cb: cb, guard: null };
+        var entry = { owner: backend, cb: cb, guard: null };
         entry.guard = setTimeout(function () {
             if (Pending.calls[id] !== entry) return;
             delete Pending.calls[id];
@@ -123,7 +135,7 @@ Item {
         target: native
         onHttpDone: {
             var entry = Pending.calls[id];
-            if (!entry) return;
+            if (!entry || entry.owner !== backend) return;
             delete Pending.calls[id];
             backend.clearTimeout(entry.guard);
             entry.cb(status, body, retryAfter === "" ? null : retryAfter);

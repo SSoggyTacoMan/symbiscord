@@ -248,11 +248,14 @@ async def post_delete(request: web.Request) -> web.Response:
 
 async def post_react(request: web.Request) -> web.Response:
     data = await _body(request)
+    on = data.get("on", True)
+    if request.content_type == "application/x-www-form-urlencoded":
+        on = str(on).strip().lower() != "false"
     await request.app[RELAY].react(
         _body_int(data, "channel", required=True),
         _body_int(data, "message", required=True),
         str(data.get("emoji", ""))[:80],
-        data.get("on") is not False,
+        on is not False,
     )
     return jresp({"ok": True})
 

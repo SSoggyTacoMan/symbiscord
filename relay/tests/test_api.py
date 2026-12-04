@@ -297,6 +297,23 @@ async def test_reactions_add_remove_and_others(env):
     assert relay.store.get(int(mid))["reactions"] == []
 
 
+async def test_form_reaction_removal_is_persisted_in_demo_history(env):
+    client, relay, backend = env
+    page = await (await client.get(f"/messages?channel={GENERAL}", headers=H)).json()
+    mid, newer = (msg["id"] for msg in page["messages"][:2])
+    fields = {"channel": GENERAL, "message": mid, "emoji": "👍"}
+
+    assert (await client.post("/react", data=fields, headers=H)).status == 200
+    older = await backend.history(int(GENERAL), 1, before=int(newer))
+    assert older[0]["id"] == mid
+    assert older[0]["reactions"] == [{"key": "👍", "label": ":thumbs_up:", "n": 1, "me": True}]
+
+    assert (await client.post("/react", data={**fields, "on": "false"}, headers=H)).status == 200
+    assert relay.store.get(int(mid))["reactions"] == []
+    older = await backend.history(int(GENERAL), 1, before=int(newer))
+    assert older[0]["reactions"] == []
+
+
 async def test_react_validates_the_emoji(env):
     client, *_ = env
     body = await (await client.get(f"/messages?channel={GENERAL}&limit=5", headers=H)).json()
