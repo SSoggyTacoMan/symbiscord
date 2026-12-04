@@ -356,15 +356,13 @@ void DirectSocket::deliver(const QByteArray &payload)
             text.truncate((int)n);
         // n == 0: not JSON we understand; pass it on untouched and let JS decide.
     }
-    // QByteArray can retain its original allocation after slimming. Count each
-    // live backing buffer once, plus up to one UTF-16 code unit per UTF-8 byte.
-    qint64 live = (qint64)m_in.capacity() + m_fragment.capacity()
-                  + m_zpending.capacity() + text.capacity();
-    if (payload.constData() != m_fragment.constData() && payload.constData() != text.constData())
-        live += payload.capacity();
-    if (m_fragment.constData() == text.constData())
-        live -= text.capacity();
-    if (live + 2LL * (text.size() + 1) > DELIVERY_BUDGET) {
+    // Inflating grows `text` in doublings and slimming only truncates it: give the
+    // slack back before the UTF-16 copy below doubles what is left.
+    text.squeeze();
+    // That copy plus this one must fit the budget. Judged on sizes, not capacities:
+    // a stale allocation must not turn a normal READY into a close (and the gateway
+    // into an IDENTIFY loop).
+    if (3LL * text.size() > DELIVERY_BUDGET) {
         finish(1009, QLatin1String("message too big to deliver"));
         return;
     }

@@ -176,20 +176,40 @@ static QImage shrink(const QByteArray &data, int px, bool round)
     buf.open(QIODevice::ReadOnly);
     QImageReader reader(&buf);
     const QSize orig = reader.size();
-    const qint64 pixels = (qint64)orig.width() * orig.height();
-    if (orig.isEmpty() || pixels > MAX_DECODE_BYTES / 4)
+    if (orig.isEmpty())
         return QImage();
+    const qint64 pixels = (qint64)orig.width() * orig.height();
+    QSize scaled;  // empty: decode at full size
     if (orig.width() > px * 2 || orig.height() > px * 2) {
-        QSize scaled = orig;
+        scaled = orig;
         scaled.scale(px * 2, px * 2, round ? Qt::KeepAspectRatioByExpanding : Qt::KeepAspectRatio);
-        // A handler can allocate the full raster even when it supports scaled reads.
-        if (scaled.isEmpty() || pixels + (qint64)scaled.width() * scaled.height() > MAX_DECODE_BYTES / 4)
+        if (scaled.isEmpty())
             return QImage();
-        if (reader.supportsOption(QImageIOHandler::ScaledSize))
-            reader.setScaledSize(scaled);
-        else if (pixels > MAX_DECODE_BYTES / 8)
-            return QImage();  // flatten() needs a second full-size raster
+        if (!reader.supportsOption(QImageIOHandler::ScaledSize))
+            scaled = QSize();
     }
+    // Refuse what would not fit the app's heap rather than die trying. Worst case for
+    // the pixels held at once, by how the image gets decoded:
+    qint64 held;
+    if (scaled.isEmpty()) {
+        held = 2 * pixels;  // full size, then flatten() makes a second full-size copy
+    } else {
+        const qint64 out = (qint64)scaled.width() * scaled.height();
+        const QByteArray format = reader.format().toLower();
+        if (format == "jpeg" || format == "jpg") {
+            // libjpeg decodes straight to a smaller size (1/2, 1/4 or 1/8): never the
+            // full raster, so phone photos fit. Its output is under 2x the target per
+            // side, but never smaller than 1/8 of the original; then Qt's final resize.
+            const qint64 eighth = (qint64)((orig.width() + 7) / 8) * ((orig.height() + 7) / 8);
+            held = qMax(4 * out, eighth) + out;
+        } else {
+            held = pixels + out;  // e.g. Qt 4.8's PNG handler: full size first, then scaled
+        }
+    }
+    if (held * 4 > MAX_DECODE_BYTES)
+        return QImage();
+    if (!scaled.isEmpty())
+        reader.setScaledSize(scaled);
     QImage img = reader.read();  // first frame of a GIF
     if (img.isNull())
         return QImage();

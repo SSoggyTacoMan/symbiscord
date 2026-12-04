@@ -639,6 +639,25 @@ test("missed heartbeat ack: zombie connection is dropped", () => {
     assert.equal(d.env.gwOpened.length, 2);
 });
 
+test("1009 (message too big): no timer retries, the next /bootstrap tries once", () => {
+    const d = boot({ ready: false });
+    const { env, ctx } = d;
+    assert.equal(env.gwOpened.length, 1);
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    ctx.gwClosed(1009, "message too big to deliver");   // the READY did not fit
+    env.advance(10 * 60 * 1000);
+    assert.equal(env.gwOpened.length, 1, "a too-big READY must not loop IDENTIFY on a timer");
+    d.req("GET", "/bootstrap", null, 20000);
+    env.advance(10);
+    assert.equal(env.gwOpened.length, 2, "the app asking again reconnects");
+    ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    ctx.gwClosed(-1, "network");                        // ordinary drops still back off and retry
+    env.advance(1000);
+    assert.equal(env.gwOpened.length, 3);
+});
+
 test("op 9 (not resumable) -> fresh identify; a new READY resets the phones' event log", () => {
     const d = boot();
     const { env, ctx } = d;

@@ -1460,12 +1460,14 @@ var gw = {
     retry: 0,
     reconnectTimer: null,
     closeWatch: null,
-    resuming: false
+    resuming: false,
+    halted: ""                 // why automatic reconnects stopped; "" while they run
 };
 
 function gwConnect() {
     if (!token || gw.state !== "idle") return;
     E.clearTimeout(gw.reconnectTimer);
+    gw.halted = "";            // every explicit connect is a fresh try
     if (!superProps && !applyIdentity()) {
         gw.reconnectTimer = E.setTimeout(gwConnect, 1000);
         return;
@@ -1588,6 +1590,14 @@ function gwClosed(code, reason) {
         return tokenRejected("Discord closed the session (" + code + ")");
     }
     if (code === 4007 || code === 4009) { gw.sessionId = null; gw.seq = null; }
+    if (code === 1009) {
+        // A message too big for this phone: the same READY (or replayed event) comes
+        // back on every retry, and each retry without a session is a fresh IDENTIFY,
+        // which Discord caps per day. Wait for the app to ask again (/bootstrap).
+        gw.halted = "message too big (" + reason + ")";
+        E.log("direct: gateway closed (1009 " + reason + "), not retrying on a timer");
+        return;
+    }
     var delay;
     if (deliberate) delay = gw.nextDelay || 500;
     else {
@@ -1608,6 +1618,7 @@ function gwStop() {
     gw.sessionId = null;
     gw.seq = null;
     gw.resumeUrl = null;
+    gw.halted = "";
 }
 
 // Guild subscriptions (op 37): without them Discord leaves out messages and typing
@@ -2116,6 +2127,8 @@ function route(method, p, body, done) {
                      ready: ready, me: meInfo(), epoch: hub.epoch, seq: hub.seq, direct: true });
         return null;
     case "GET /bootstrap":
+        // After a 1009 the gateway waits for the app: launch or resync tries once more.
+        if (token && gw.halted && gw.state === "idle") gwConnect();
         if (token && !everReady) {
             // Launch: answer once the gateway's first READY is in (or give up waiting),
             // so the phone gets the real server list instead of an empty one.
@@ -2223,6 +2236,7 @@ function init(env) {
     gw.state = "idle";
     gw.sessionId = null;
     gw.seq = null;
+    gw.halted = "";
     qr.open = false;
     qr.state = "idle";
     ready = false;
