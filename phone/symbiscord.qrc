@@ -3,7 +3,9 @@
         <file>qml/main.qml</file>
         <file>qml/Client.qml</file>
         <file>qml/SetupPage.qml</file>
-        <file>qml/ServersPage.qml</file>
+        <file>qml/HomePage.qml</file>
+        <file>qml/PinsPage.qml</file>
+        <file>qml/PhotoPickerPage.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/MessageDelegate.qml</file>

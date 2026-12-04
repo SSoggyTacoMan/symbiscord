@@ -91,7 +91,20 @@ Item {
         var hs = {};
         for (var k in headers)
             if (headers.hasOwnProperty(k) && headers[k] !== null && headers[k] !== undefined) hs[k] = String(headers[k]);
-        var id = native.httpCustom(method, url, hs, body === null || body === undefined ? "" : String(body));
+        track(native.httpCustom(method, url, hs, body === null || body === undefined ? "" : String(body)), cb, 20000);
+    }
+
+    // A photo as multipart/form-data (native: XHR can't send binary). Two minutes:
+    // shrinking a 12 MP photo and sending ~900 KB over 3G both take a while.
+    function upload(url, headers, fields, fileField, path, cb) {
+        var hs = {};
+        for (var k in headers)
+            if (headers.hasOwnProperty(k) && headers[k] !== null && headers[k] !== undefined) hs[k] = String(headers[k]);
+        track(native.uploadPhoto(url, hs, fields, fileField, path), cb, 120000);
+    }
+
+    // Answers native request `id` through httpDone, or gives up after `ms`.
+    function track(id, cb, ms) {
         if (!id) {
             setTimeout(function () { cb(0, "", null); }, 0);
             return;
@@ -102,7 +115,7 @@ Item {
             delete Pending.calls[id];
             native.httpAbort(id);
             cb(0, "", null);
-        }, 20000);
+        }, ms);
         Pending.calls[id] = entry;
     }
 
@@ -153,6 +166,7 @@ Item {
             clearTimeout: function (h) { backend.clearTimeout(h); },
             log: function (s) { console.log(s); },
             http: function (m, u, h, b, cb) { backend.http(m, u, h, b, cb); },
+            upload: function (u, h, f, ff, p, cb) { backend.upload(u, h, f, ff, p, cb); },
             gw: {
                 open: function (url, origin) { gwSocket.open(url, origin); },
                 send: function (text) { gwSocket.send(text); },

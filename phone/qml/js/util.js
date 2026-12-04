@@ -46,6 +46,12 @@ function humanSize(bytes) {
     return (Math.round(bytes / 104857.6) / 10) + " MB";
 }
 
+// "E:/Images/a.jpg" (or a Unix path) -> a file: URL for Image.source.
+function fileUrl(path) {
+    path = String(path).replace(/\\/g, "/");
+    return "file:///" + path.replace(/^\/+/, "");
+}
+
 function nonce() {
     return "p" + new Date().getTime() + "" + Math.floor(Math.random() * 1000000);
 }

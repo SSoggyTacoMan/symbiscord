@@ -38,7 +38,18 @@ Both modes have the same features; you pick one in Connection settings.
 
 - Signs in as **your own account** by QR code (like Discord-WearOS): your DMs, group DMs and every server you're in.
   In relay mode the token stays on the relay and the phone never sees it (direct mode: see below).
-- Servers → channels → conversation, with Belle's own status bar, toolbar (Back / Options), list rows and menus.
+- Laid out like Discord's mobile app: **DMs**, **Servers**, **Mentions** and **You** tabs on the home
+  screen; a server opens its channel list, a channel or DM the conversation. Belle's own status bar,
+  toolbar (Back / Options), list rows and menus throughout.
+- **Set your status** (Online, Idle, Do Not Disturb, Invisible) on the You tab. It's saved to your
+  account like the official apps do, so it sticks and shows on your other devices too.
+- **Mentions inbox:** your pings from the last week across every server and DM, newest first, grouped
+  by where they were posted. Tap one to open that conversation at that message.
+- **Pinned messages** of the open channel (Options → Pinned messages).
+- **Quick replies** like Discord's Wear OS app: long-press a message → Quick reply… sends a canned
+  answer as a reply in one tap; Options → Quick message… sends one on its own.
+- **Send photos:** `+` next to the message box picks a picture from the phone; it's shrunk to at most
+  1280 px / 900 KB and re-encoded on the phone, so no EXIF (camera model, location) ever leaves it.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
@@ -46,14 +57,14 @@ Both modes have the same features; you pick one in Connection settings.
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
-- Long-press a message: timestamp, Reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
 - Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
-Not in v1: uploads, reactions, threads/forums, voice (never), Belle notification-shade
+Not in v1: files other than photos, threads/forums, voice (never), Belle notification-shade
 entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
 
 ## Ban risk and Terms of Service: read this
@@ -70,7 +81,9 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 - **Behave like a person.** The relay only does what you do on the phone: no automation, a send rate
   limit, and `@everyone`/role pings are blocked from the phone.
 - **Media uploads get accounts flagged.** The Discord-WearOS author ran into this. Symbiscord
-  deliberately has no upload feature.
+  can send photos because the owner asked for it, knowing this. It only ever uploads a photo you
+  picked and sent yourself, one at a time and rate-limited like messages. If you want the lowest
+  risk, don't send photos.
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
   the token and the app asks you to sign in again.
 
@@ -125,7 +138,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 49 Node tests incl. render and emoji parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 55 Node tests incl. render and emoji parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

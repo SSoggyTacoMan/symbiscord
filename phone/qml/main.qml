@@ -94,15 +94,21 @@ PageStackWindow {
     function goHome() {
         signOutDialog.close();
         pageStack.clear();
-        pageStack.push(Qt.resolvedUrl("ServersPage.qml"), pages({}), true);
+        pageStack.push(Qt.resolvedUrl("HomePage.qml"), pages({}), true);
     }
     function openGuild(gid) {
         client.openGuild(gid);
         pageStack.push(Qt.resolvedUrl("ChannelsPage.qml"), pages({}));
     }
-    function openChat(cid) {
+    function openPins() {
+        if (client.currentChannel === "") return;
+        client.loadPins(client.currentChannel);
+        pageStack.push(Qt.resolvedUrl("PinsPage.qml"), pages({}));
+    }
+    function openChat(cid, mid) {
         // Re-opening the channel that is already current (after Back) reloads it:
         // it may have failed to load, or be stale.
+        client.focusMid = mid || "";      // a ping from Mentions: show that message
         client.openChannel(cid, cid === client.currentChannel);
         pageStack.push(Qt.resolvedUrl("ChatPage.qml"), pages({}));
     }
@@ -118,7 +124,9 @@ PageStackWindow {
         if (last.channel !== "") {
             // Straight back into the last conversation; Back still walks up the stack.
             client.resume(last);
-            pageStack.push(Qt.resolvedUrl("ChannelsPage.qml"), pages({}), true);
+            // A DM goes back to the DMs tab; a server channel to its channel list.
+            if (last.guild !== client.dmGuild)
+                pageStack.push(Qt.resolvedUrl("ChannelsPage.qml"), pages({}), true);
             pageStack.push(Qt.resolvedUrl("ChatPage.qml"), pages({}), true);
         }
         client.start();

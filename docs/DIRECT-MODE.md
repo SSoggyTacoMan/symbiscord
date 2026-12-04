@@ -77,9 +77,13 @@ direct mode:  QML ──same calls, same JSON──> js/direct.js (in the app) �
 | Sign out from the app | Deletes the stored token, clears caches and read markers, **and signs the token out at Discord** (it was on the phone) |
 | Skeletons, empty states, "N new messages", drafts, swipe between channels, long-press menu | UI only: unchanged |
 | Demo mode (fake Discord) | Stays relay-only; direct mode is tested with `phone/tests` instead |
+| Status (Online / Idle / DND / Invisible) | `PATCH /users/@me/settings-proto/1` with a hand-built `PreloadedUserSettings` protobuf, plus gateway op 3; read back from READY's `user_settings_proto` and `USER_SETTINGS_PROTO_UPDATE` |
+| Mentions inbox | `GET /users/@me/mentions` (Discord keeps a week) |
+| Pinned messages | `GET /channels/{id}/messages/pins` |
+| Send a photo | `native.uploadPhoto`: shrinks and re-encodes the picture on a worker thread (no EXIF), then a multipart create-message (`payload_json` + `files[0]`) through the app's network manager. Only Discord's create-message URL or the relay's `/upload` are accepted |
+| Edit, delete, remove a reaction | PATCH / DELETE through `native.httpCustom` (Qt 4.7's XMLHttpRequest refuses those verbs) |
 
-Not in either mode (unchanged): uploads (deliberately, they get accounts flagged),
-reactions, threads/forums, voice.
+Not in either mode: files other than photos, threads/forums, voice.
 
 ## What it took
 

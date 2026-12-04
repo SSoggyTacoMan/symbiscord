@@ -13,7 +13,7 @@ import hmac
 import json
 import logging
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
 
 from . import __version__
 from .core import BackendError, RateLimited, Relay
@@ -178,6 +178,56 @@ async def post_message(request: web.Request) -> web.Response:
     return jresp({"message": msg})
 
 
+UPLOAD_MAX = 1024 * 1024        # the app sends at most ~900 KB (photos.h PHOTO_MAX_BYTES)
+UPLOAD_FIELDS = ("channel", "content", "nonce", "reply_to")
+
+
+async def _read_part(part, limit: int) -> bytes:
+    buf = bytearray()
+    while True:
+        chunk = await part.read_chunk(64 * 1024)
+        if not chunk:
+            return bytes(buf)
+        buf += chunk
+        if len(buf) > limit:
+            raise BackendError(413, "too_big", "at most " + str(limit // 1024) + " KB")
+
+
+async def post_upload(request: web.Request) -> web.Response:
+    """A photo from the phone: multipart/form-data with channel, content, nonce,
+    reply_to and file. Read as a stream with its own limits (client_max_size only
+    covers whole-body reads)."""
+    if not request.content_type.startswith("multipart/form-data"):
+        return err(400, "bad_upload", "multipart/form-data expected")
+    reader = await request.multipart()
+    fields: dict[str, str] = {}
+    data = None
+    parts = 0
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        parts += 1
+        if parts > 8 or not isinstance(part, BodyPartReader):
+            return err(400, "bad_upload")
+        if part.name == "file" and data is None:
+            data = await _read_part(part, UPLOAD_MAX)
+        elif part.name in UPLOAD_FIELDS and part.name not in fields:
+            fields[part.name] = (await _read_part(part, 8 * 1024)).decode("utf-8", "replace")
+        else:
+            return err(400, "bad_upload", "unexpected part")
+    if not data:
+        return err(400, "missing_param", "file")
+    msg = await request.app[RELAY].send_photo(
+        _body_int(fields, "channel", required=True),
+        fields.get("content", ""),
+        fields["nonce"][:64] if fields.get("nonce") else None,
+        _body_int(fields, "reply_to"),
+        data,
+    )
+    return jresp({"message": msg})
+
+
 async def post_edit(request: web.Request) -> web.Response:
     data = await _body(request)
     msg = await request.app[RELAY].edit(
@@ -205,6 +255,25 @@ async def post_react(request: web.Request) -> web.Response:
         data.get("on") is not False,
     )
     return jresp({"ok": True})
+
+
+async def post_status(request: web.Request) -> web.Response:
+    data = await _body(request)
+    status = await request.app[RELAY].set_status(str(data.get("status", ""))[:16])
+    return jresp({"status": status})
+
+
+async def get_mentions(request: web.Request) -> web.Response:
+    result = await request.app[RELAY].mentions(_int(request, "before"), _int(request, "limit") or 25)
+    resp = jresp(result)
+    resp.enable_compression()
+    return resp
+
+
+async def get_pins(request: web.Request) -> web.Response:
+    resp = jresp(await request.app[RELAY].pins(_int(request, "channel", required=True)))
+    resp.enable_compression()
+    return resp
 
 
 async def post_typing(request: web.Request) -> web.Response:
@@ -309,11 +378,15 @@ def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     r.add_get("/channels", channels)
     r.add_get("/messages", get_messages)
     r.add_post("/messages", post_message)
+    r.add_post("/upload", post_upload)
     r.add_post("/typing", post_typing)
     r.add_post("/edit", post_edit)
     r.add_post("/delete", post_delete)
     r.add_post("/react", post_react)
     r.add_post("/read", post_read)
+    r.add_post("/status", post_status)
+    r.add_get("/mentions", get_mentions)
+    r.add_get("/pins", get_pins)
     r.add_get("/events", events)
     r.add_get("/media", media)
     r.add_get("/avatar", avatar)

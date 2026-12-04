@@ -1178,3 +1178,130 @@ test("an edit that doesn't carry reactions keeps them; one that does replaces th
     d.dispatch("MESSAGE_UPDATE", Object.assign({}, base, { reactions: [] }));
     assert.deepEqual(lastEdit(d, theirs).reactions, []);
 });
+
+// ---------------------------------------------------------------- status, mentions, pins
+
+// discord_protos.PreloadedUserSettings with status "dnd" among other fields (made with Python)
+const PROTO_DND = "CgIIDjIEYgIIAVofCgUKA2RuZBISCgdicmIg4piVIQCyMvKaAQAAGgIIAWoCCAE=";
+
+test("status: read from the settings proto, set like the official client, synced from other devices", () => {
+    const d = boot({ readyExtra: { user_settings_proto: PROTO_DND } });
+    const { env, ctx } = d;
+    assert.equal(ctx.statusProto("idle"), "WggKBgoEaWRsZQ==");             // == Python's encoding
+    assert.equal(ctx.statusFromProto("WggKBgoEaWRsZQ=="), "idle");
+    assert.equal(ctx.statusFromProto("not base64 at all!!"), null);
+    assert.equal(ctx.statusFromProto(""), null);
+    const b = d.run("GET", "/bootstrap").data;
+    assert.equal(b.me.status, "dnd");
+    env.routes.push((r) => r.method === "PATCH" && r.url.endsWith("/users/@me/settings-proto/1") ? [200, { settings: "" }] : undefined);
+    env.gwSent.length = 0;
+    const r = d.run("POST", "/status", { status: "idle" });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.status, "idle");
+    const call = env.calls.find((c) => c.method === "PATCH");
+    assert.deepEqual(call.body, { settings: "WggKBgoEaWRsZQ==" });
+    assert.deepEqual(env.gwSent.filter((f) => f.op === 3).map((f) => f.d.status), ["idle"]);
+    assert.equal(d.run("GET", "/health").data.me.status, "idle");
+    d.dispatch("USER_SETTINGS_PROTO_UPDATE", { settings: { type: 1, proto: PROTO_DND }, partial: true });
+    const ev = d.run("GET", "/events?since=" + b.seq + "&epoch=" + b.epoch + "&timeout=0").data.events;
+    assert.deepEqual(ev.filter((e) => e.type === "presence").map((e) => e.status), ["idle", "dnd"]);
+    const bad = d.run("POST", "/status", { status: "away" });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.data.error, "bad_status");
+});
+
+test("status: a failed save changes nothing", () => {
+    const d = boot();
+    d.env.routes.push((r) => r.method === "PATCH" ? [500, { message: "nope" }] : undefined);
+    d.env.gwSent.length = 0;
+    const r = d.run("POST", "/status", { status: "dnd" });
+    assert.equal(r.status, 502);
+    assert.equal(d.env.gwSent.filter((f) => f.op === 3).length, 0);
+    assert.equal(d.run("GET", "/health").data.me.status, "online");
+});
+
+test("mentions inbox: only channels we show, with where they were posted", () => {
+    const a = snow(Date.UTC(2026, 11, 3, 11), 1), b = snow(Date.UTC(2026, 11, 3, 10), 1), c = snow(Date.UTC(2026, 11, 3, 9), 1);
+    const list = [
+        msg(a, DM, ALICE, "psst"),
+        msg(b, SECRET, BOB, "<@" + ME + "> hidden", { guild_id: GUILD }),
+        msg(c, GENERAL, BOB, "<@" + ME + "> hi", { guild_id: GUILD, mentions: [{ id: ME, username: "me" }] }),
+    ];
+    const d = boot({ routes: [(r) => r.url.indexOf("/users/@me/mentions?") >= 0 ? [200, list] : undefined] });
+    const r = d.run("GET", "/mentions?limit=3");
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.messages.map((m) => [m.id, m.where]), [[a, "@Alice"], [c, "#general · Test Server"]]);
+    assert.equal(r.data.more, true);
+    assert.equal(r.data.messages[1].highlight, true);
+    const url = d.env.calls.find((x) => x.url.indexOf("/mentions?") >= 0).url;
+    assert.match(url, /limit=3&roles=true&everyone=true$/);
+    d.run("GET", "/mentions?before=" + c + "&limit=500");
+    assert.match(d.env.calls[d.env.calls.length - 1].url, new RegExp("limit=50&roles=true&everyone=true&before=" + c + "$"));
+    assert.equal(d.run("GET", "/mentions?before=x").status, 400);
+});
+
+test("pins: rendered newest first; unknown channel refused", () => {
+    const p1 = snow(Date.UTC(2026, 11, 2), 1), p2 = snow(Date.UTC(2026, 11, 1), 1);
+    const d = boot({ routes: [(r) => r.url.indexOf("/channels/" + GENERAL + "/messages/pins?limit=50") >= 0 ?
+        [200, { items: [{ pinned_at: "x", message: msg(p1, GENERAL, BOB, "rules", { guild_id: GUILD }) },
+                        { pinned_at: "y", message: msg(p2, GENERAL, ALICE, "faq", { guild_id: GUILD }) }],
+                has_more: false }] : undefined] });
+    const r = d.run("GET", "/pins?channel=" + GENERAL);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.channel, GENERAL);
+    assert.deepEqual(r.data.messages.map((m) => m.text), ["rules", "faq"]);
+    assert.equal(d.run("GET", "/pins?channel=" + SECRET).status, 404);
+    assert.equal(d.run("GET", "/pins").status, 400);
+});
+
+test("photo: multipart create-message with payload_json, nonce de-duplication, refusals", () => {
+    const d = boot();
+    const { env } = d;
+    const uploads = [];
+    const id = snow(Date.UTC(2026, 11, 3, 12, 5), 1);
+    env.upload = (url, headers, fields, fileField, p, cb) => {
+        uploads.push({ url, headers, fields, fileField, path: p, cb });
+    };
+    const body = { channel: GENERAL, content: "look :fire:", nonce: "n1", reply_to: "123", path: "E:/Images/a.JPG" };
+    const r = d.req("POST", "/upload", body);
+    const r2 = d.req("POST", "/upload", body);          // a retry while the first is in flight
+    env.flush();
+    assert.equal(uploads.length, 1, "one upload for one nonce");
+    const u = uploads[0];
+    assert.equal(u.url, "https://discord.com/api/v9/channels/" + GENERAL + "/messages");
+    assert.equal(u.fileField, "files[0]");
+    assert.equal(u.path, "E:/Images/a.JPG");
+    assert.equal(u.headers.Authorization, TOKEN);
+    assert.equal(u.headers["Content-Type"], undefined, "native sets the multipart content type");
+    const payload = JSON.parse(u.fields.payload_json);
+    assert.equal(payload.content, "look \u{1F525}");
+    assert.equal(payload.nonce, "n1");
+    assert.equal(payload.enforce_nonce, true);
+    assert.deepEqual(payload.attachments, [{ id: "0", filename: "photo.jpg" }]);
+    assert.deepEqual(payload.allowed_mentions, { parse: ["users"], replied_user: false });
+    assert.equal(payload.message_reference.message_id, "123");
+    u.cb(200, JSON.stringify(msg(id, GENERAL, ME, "look \u{1F525}", { guild_id: GUILD, nonce: "n1",
+        attachments: [{ id: "9", filename: "photo.jpg", size: 1000, content_type: "image/jpeg", width: 640, height: 480,
+                        url: "https://cdn.discordapp.com/attachments/1/9/photo.jpg", proxy_url: "https://media.discordapp.net/attachments/1/9/photo.jpg" }] })), null);
+    env.advance(10);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.message.id, id);
+    assert.equal(r.data.message.attachments[0].image, true);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.data.message.id, id);
+
+    // a picture the phone can't read: a clear error, nothing retried
+    const bad = d.req("POST", "/upload", Object.assign({}, body, { nonce: "n2" }));
+    env.flush();
+    uploads[1].cb(0, '{"error":"bad_photo","detail":"That file isn\'t a JPEG or PNG picture."}', null);
+    env.advance(10);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.data.error, "bad_photo");
+    assert.match(bad.data.detail, /JPEG or PNG/);
+
+    assert.equal(d.run("POST", "/upload", Object.assign({}, body, { nonce: "n3", path: "E:/notes.txt" })).data.error, "bad_photo");
+    assert.equal(d.run("POST", "/upload", Object.assign({}, body, { nonce: "n4", channel: SECRET })).status, 404);
+    assert.equal(uploads.length, 2);
+    env.upload = undefined;
+    assert.equal(d.run("POST", "/upload", Object.assign({}, body, { nonce: "n5" })).status, 501);
+});

@@ -12,8 +12,8 @@ SOURCES += main.cpp
 HEADERS += pinning.h
 
 # Direct mode (docs/DIRECT-MODE.md): WebSocket gateway client, image provider, QR sign-in.
-SOURCES += native/directsocket.cpp native/native.cpp native/imageprovider.cpp
-HEADERS += native/directsocket.h native/native.h native/imageprovider.h
+SOURCES += native/directsocket.cpp native/native.cpp native/imageprovider.cpp native/photos.cpp
+HEADERS += native/directsocket.h native/native.h native/imageprovider.h native/photos.h
 SOURCES += native/wire.c native/racrypto.c 3rdparty/qrcodegen/qrcodegen.c
 HEADERS += native/wire.h native/racrypto.h 3rdparty/qrcodegen/qrcodegen.h
 INCLUDEPATH += native 3rdparty/qrcodegen 3rdparty/mbedtls/include 3rdparty/mbedtls/library

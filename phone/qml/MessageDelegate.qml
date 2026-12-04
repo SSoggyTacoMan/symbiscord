@@ -172,7 +172,9 @@ Item {
             textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: sendState !== ""
             width: parent.width
-            text: sendState === "sending" ? "Sending…" : sendNote
+            text: sendState !== "sending" ? sendNote
+                : thumb !== "" && client && client.uploadPct >= 0 ? "Sending photo… " + client.uploadPct + "%"
+                : "Sending…"
             color: sendState === "failed" ? T.red : platformStyle.colorNormalMid
             font.pixelSize: T.fontTiny
             wrapMode: Text.Wrap

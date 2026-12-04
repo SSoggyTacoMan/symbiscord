@@ -15,6 +15,7 @@ Page {
     property string replyTo: ""
     property string replyAuthor: ""
     property string replyText: ""
+    property string photo: ""           // a picture to send with the next message (its path)
     property string editMid: ""         // your message being edited in the composer
     property string draftBeforeEdit: "" // the draft the edit pushed aside
     property bool editBusy: false
@@ -39,6 +40,8 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "Jump to latest"; onClicked: page.jumpToEnd() }
+            MenuItem { text: "Pinned messages"; onClicked: { page.saveDraft(); page.app.openPins(); } }
+            MenuItem { text: "Quick message…"; onClicked: page.openQuick("") }
             MenuItem { text: "Reload channel"; onClicked: page.client.openChannel(page.client.currentChannel, true) }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
@@ -72,6 +75,11 @@ Page {
                     page.replyText = msgMenu.body;
                     composer.forceActiveFocus();
                 }
+            }
+            MenuItem {
+                text: "Quick reply…"
+                visible: msgMenu.sendState === "" && !msgMenu.systemMsg && !msgMenu.mine
+                onClicked: page.openQuick(msgMenu.mid)
             }
             MenuItem {
                 text: "React…"
@@ -192,6 +200,47 @@ Page {
         }
     }
 
+    // ---- quick replies (Discord's Wear OS app): one tap sends a canned answer, as a
+    // reply to the long-pressed message or on its own. :shortcodes: become emoji.
+    ListModel {
+        id: quickModel
+        ListElement { name: "OK" }
+        ListElement { name: "Yes" }
+        ListElement { name: "No" }
+        ListElement { name: "Thanks!" }
+        ListElement { name: "Haha :face_with_tears_of_joy:" }
+        ListElement { name: "Sounds good :thumbs_up:" }
+        ListElement { name: "On my way" }
+        ListElement { name: "Can't talk right now" }
+        ListElement { name: "Talk later?" }
+        ListElement { name: "brb" }
+    }
+
+    function openQuick(mid) {
+        if (editMid !== "") endEdit();
+        quickDialog.cid = page.client.currentChannel;
+        quickDialog.mid = mid;
+        quickDialog.titleText = mid !== "" ? "Quick reply" : "Quick message";
+        quickDialog.selectedIndex = -1;
+        quickDialog.open();
+    }
+
+    SelectionDialog {
+        id: quickDialog
+        property string cid: ""
+        property string mid: ""
+        model: quickModel
+        onAccepted: {
+            if (selectedIndex < 0 || selectedIndex >= quickModel.count) return;
+            // send() posts to the open channel: never to another one swiped to meanwhile.
+            if (cid !== page.client.currentChannel) return;
+            if (page.client.send(quickModel.get(selectedIndex).name, mid)) {
+                page.app.tap();
+                page.jumpToEnd();
+            }
+        }
+    }
+
     QueryDialog {
         id: deleteDialog
         property string cid: ""
@@ -269,8 +318,9 @@ Page {
         replyTo = "";
         replyAuthor = "";
         replyText = "";
+        photo = "";                  // a picture chosen for another conversation
         setComposerText(cid !== "" ? client.draft(cid) : "");
-        jumpToEnd();
+        if (!showFocus()) jumpToEnd();
     }
 
     function hop(delta) {
@@ -306,16 +356,39 @@ Page {
             app.tap();
             return;
         }
-        if (client.send(composer.text, replyTo)) {
+        if (client.send(composer.text, replyTo, photo)) {
             composer.text = "";
             client.setDraft(page.channelId, "");
             replyTo = "";
             replyText = "";
+            photo = "";
             app.tap();
+            jumpToEnd();
         }
     }
 
+    function pickPhoto() {
+        var picker = pageStack.push(Qt.resolvedUrl("PhotoPickerPage.qml"), app.pages({}));
+        var cid = channelId;
+        picker.picked.connect(function (path) {
+            if (page.channelId === cid) page.photo = path;   // still the same conversation
+        });
+    }
+
+    // Opened from Mentions: centre that message if it's among the loaded ones.
+    function showFocus() {
+        if (!client || client.focusMid === "" || client.messageModel.count === 0) return false;
+        var i = client.indexOfMid(client.focusMid);
+        client.focusMid = "";
+        if (i < 0) return false;
+        focusIndex = i;
+        list.positionViewAtIndex(i, ListView.Center);
+        settle.restart();
+        return true;
+    }
+
     function jumpToEnd() {
+        focusIndex = -1;
         list.positionViewAtEnd();
         settle.restart();
         newBelow = 0;
@@ -335,12 +408,21 @@ Page {
             else page.newBelow += count;
         }
         onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
-        onReloaded: page.jumpToEnd()
+        onReloaded: if (!page.showFocus()) page.jumpToEnd()
         onChannelOpened: page.syncComposer()
     }
 
     // Second pass after layout settles (text wrapping is measured lazily).
-    Timer { id: settle; interval: 60; onTriggered: { list.positionViewAtEnd(); page.updateAtBottom(); } }
+    Timer {
+        id: settle
+        interval: 60
+        onTriggered: {
+            if (page.focusIndex >= 0 && page.focusIndex < list.count) list.positionViewAtIndex(page.focusIndex, ListView.Center);
+            else list.positionViewAtEnd();
+            page.updateAtBottom();
+        }
+    }
+    property int focusIndex: -1         // a message being shown (from Mentions), else -1
 
     Component.onCompleted: syncComposer()
     onStatusChanged: {
@@ -646,6 +728,40 @@ Page {
                 }
             }
 
+            // The picture that goes with the next message: a thumbnail, tap × to drop it.
+            Item {
+                visible: page.photo !== "" && page.editMid === ""
+                width: parent.width
+                height: visible ? 56 : 0
+                Image {
+                    id: photoThumb
+                    width: 48; height: 48
+                    anchors.verticalCenter: parent.verticalCenter
+                    sourceSize.width: 48; sourceSize.height: 48
+                    fillMode: Image.PreserveAspectCrop
+                    clip: true
+                    asynchronous: true
+                    source: page.photo !== "" ? U.fileUrl(page.photo) : ""
+                    Rectangle { anchors.fill: parent; color: T.skeleton; visible: photoThumb.status !== Image.Ready }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.left: photoThumb.right; anchors.leftMargin: 10
+                    anchors.right: dropPhoto.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Photo attached. Add a caption or send it."
+                    elide: Text.ElideRight
+                    color: platformStyle.colorNormalMid; font.pixelSize: T.fontSmall
+                }
+                MouseArea {
+                    id: dropPhoto
+                    anchors.right: parent.right
+                    width: 48; height: parent.height
+                    onClicked: page.photo = ""
+                    Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: platformStyle.colorNormalMid; font.pixelSize: 26 }
+                }
+            }
+
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 visible: page.client && page.client.rateNote !== ""
@@ -657,9 +773,19 @@ Page {
             Item {
                 width: parent.width
                 height: Math.max(composer.height, sendBtn.height)
+                ToolButton {
+                    id: attachBtn
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: page.editMid === ""
+                    width: visible ? T.touch : 0
+                    iconSource: "toolbar-add"
+                    flat: true
+                    onClicked: page.pickPhoto()
+                }
                 TextField {
                     id: composer
-                    anchors.left: parent.left
+                    anchors.left: attachBtn.right
                     anchors.right: sendBtn.left; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
                     height: T.touch
@@ -675,7 +801,7 @@ Page {
                     width: 76
                     height: T.touch
                     text: page.editMid !== "" ? "Save" : "Send"
-                    enabled: U.trim(composer.text) !== "" && !page.editBusy
+                    enabled: (U.trim(composer.text) !== "" || (page.photo !== "" && page.editMid === "")) && !page.editBusy
                     onClicked: page.sendNow()
                 }
             }

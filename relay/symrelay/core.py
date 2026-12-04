@@ -16,6 +16,7 @@ from typing import Protocol
 from .config import Config
 from .highlight import HighlightInput, HighlightRules, is_highlight
 from .hub import Hub
+from .media import clean_photo
 from .ratelimit import TokenBucket
 from .render import EMOJI_KEY_RE, apply_reaction, emojize, snippet
 from .store import Store
@@ -23,7 +24,20 @@ from .store import Store
 log = logging.getLogger("symrelay")
 
 MAX_CONTENT = 2000
+STATUSES = ("online", "idle", "dnd", "invisible")
+MENTIONS_MAX = 50
 NONCE_TTL = 600  # seconds a send nonce is remembered for retry de-duplication
+
+
+def where(ch: dict, guild_names: dict[str, str]) -> str:
+    """Where a message was posted, for lists that mix channels: "#general · Server",
+    "@Alice" for a DM, the group's name for a group DM."""
+    if ch.get("kind") == "dm":
+        return "@" + ch["name"]
+    if ch.get("kind") == "group":
+        return ch["name"]
+    guild = guild_names.get(ch.get("guild") or "")
+    return "#" + ch["name"] + (" \u00b7 " + guild if guild else "")
 
 
 class BackendError(Exception):
@@ -58,6 +72,12 @@ class Backend(Protocol):
     async def edit(self, channel_id: int, message_id: int, content: str) -> dict: ...
     async def delete(self, channel_id: int, message_id: int) -> None: ...
     async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None: ...
+    async def send_photo(
+        self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes, filename: str
+    ) -> dict: ...
+    async def set_status(self, status: str) -> None: ...
+    async def mentions(self, before: int | None, limit: int) -> list[dict]: ...
+    async def pins(self, channel_id: int) -> list[dict]: ...
 
 
 class Relay:
@@ -313,11 +333,36 @@ class Relay:
         if self.backend.channel_info(channel_id) is None:
             raise BackendError(404, "unknown_channel")
 
+        return await self._once(
+            nonce, lambda: self.backend.send(channel_id, self._expand_mentions(channel_id, content), nonce, reply_to)
+        )
+
+    async def send_photo(
+        self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes
+    ) -> dict:
+        content = emojize((content or "").strip())
+        if len(content) > MAX_CONTENT:
+            raise BackendError(400, "too_long", "max " + str(MAX_CONTENT) + " characters")
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        try:
+            photo = await asyncio.to_thread(clean_photo, data)   # PIL work off the event loop
+        except ValueError as e:
+            raise BackendError(400, "bad_photo", str(e))
+        return await self._once(
+            nonce,
+            lambda: self.backend.send_photo(
+                channel_id, self._expand_mentions(channel_id, content), nonce, reply_to, photo, "photo.jpg"
+            ),
+        )
+
+    async def _once(self, nonce: str | None, post) -> dict:
+        """Run `post()` once per nonce: a retry of a send already performed (or still being
+        performed) gets the same answer instead of a second message. Rate limited."""
         now = time.monotonic()
         for k in [k for k, (t, _) in self._sends.items() if now - t > NONCE_TTL]:
             del self._sends[k]
         if nonce and nonce in self._sends:
-            # A retry of a send we already performed (or are performing): same answer, no repost.
             return await asyncio.shield(self._sends[nonce][1])
 
         wait = self.bucket.take()
@@ -328,9 +373,7 @@ class Relay:
         if nonce:
             self._sends[nonce] = (now, fut)
         try:
-            msg = await self.backend.send(
-                channel_id, self._expand_mentions(channel_id, content), nonce, reply_to
-            )
+            msg = await post()
         except Exception as e:
             self._sends.pop(nonce or "", None)  # failed: allow a genuine retry
             fut.set_exception(e)
@@ -380,6 +423,32 @@ class Relay:
         # The gateway echoes the change back; that event updates the message for every
         # phone, so there is nothing to apply here.
         await self.backend.react(channel_id, message_id, emoji, on)
+
+    async def set_status(self, status: str) -> str:
+        if status not in STATUSES:
+            raise BackendError(400, "bad_status", "one of " + ", ".join(STATUSES))
+        await self.backend.set_status(status)
+        self.hub.publish("presence", status=status)
+        return status
+
+    async def mentions(self, before: int | None, limit: int) -> dict:
+        """Recent pings across every readable channel, newest first. Not cached: these are
+        scattered single messages, and the cache must stay gap-free per channel."""
+        limit = max(1, min(MENTIONS_MAX, limit))
+        found = await self.backend.mentions(before, limit)
+        guild_names = {g["id"]: g["name"] for g in self.backend.guilds()}
+        out = []
+        for msg in found:
+            ch = self.backend.channel_info(int(msg["channel"]))
+            if ch is None:
+                continue  # a channel this relay doesn't show (allowlist, permissions)
+            out.append({**msg, "where": where(ch, guild_names)})
+        return {"messages": out, "more": len(found) >= limit}
+
+    async def pins(self, channel_id: int) -> dict:
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        return {"channel": str(channel_id), "messages": await self.backend.pins(channel_id)}
 
     async def typing(self, channel_id: int) -> None:
         if self.backend.channel_info(channel_id) is None:

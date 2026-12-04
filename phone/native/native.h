@@ -6,6 +6,8 @@
 //  - Direct mode's QR sign-in crypto (RSA-2048 keygen on a worker thread, OAEP decrypt).
 //  - Secure random bytes from the OS.
 //  - HTTP verbs QML's XMLHttpRequest refuses in Qt 4.7 (PATCH, DELETE), for discord.com.
+//  - Photos: list the phone's pictures, and upload one shrunk to a small JPEG as
+//    multipart/form-data (XHR can't send binary), to Discord or to the relay.
 
 #ifndef SYMBISCORD_NATIVE_H
 #define SYMBISCORD_NATIVE_H
@@ -18,12 +20,16 @@
 #include <QtCore/QPair>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QThread>
 #include <QtCore/QVariant>
 
 struct ra_key;
 class QNetworkAccessManager;
+class QUrl;
 class QNetworkReply;
+class GalleryThread;
+class PhotoPrepThread;
 
 class KeygenThread : public QThread
 {
@@ -76,14 +82,29 @@ public:
                                const QVariantMap &headers, const QString &body);
     Q_INVOKABLE void httpAbort(int id);
 
+    // Newest pictures first (paths), at most `max`; answered by galleryReady.
+    Q_INVOKABLE void galleryScan(int max);
+    // POST `fields` + the picture at `path` (shrunk, re-encoded, as `fileField`
+    // "photo.jpg") as multipart/form-data. Only to Discord's create-message endpoint
+    // or the relay's /upload. Returns an id for httpDone / uploadProgress / httpAbort;
+    // 0 = refused. A picture that can't be read ends with httpDone status 0 and a
+    // {"error":"bad_photo","detail":...} body.
+    Q_INVOKABLE int uploadPhoto(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                                const QString &fileField, const QString &path);
+
 signals:
     void raReady();
     void raFailed(const QString &reason);
     void httpDone(int id, int status, const QString &body, const QString &retryAfter);
+    void galleryReady(const QStringList &paths);
+    void uploadProgress(int id, int sent, int total);
 
 private slots:
     void keygenDone();
     void httpFinished();
+    void galleryDone();
+    void photoPrepared();
+    void uploadProgressed(qint64 sent, qint64 total);
 
 private:
     QByteArray decrypt(const QString &b64, bool *ok);
@@ -95,6 +116,19 @@ private:
     QNetworkAccessManager *m_nam;
     int m_nextHttp;
     QHash<int, QPointer<QNetworkReply> > m_http;
+
+    struct Upload {
+        Upload() : thread(0) {}
+        QString url;
+        QVariantMap headers;
+        QVariantMap fields;
+        QString fileField;
+        PhotoPrepThread *thread;
+    };
+    QHash<int, Upload> m_uploads;       // photos being prepared (not yet sent)
+    GalleryThread *m_gallery;
+    int nextId();
+    static bool uploadAllowed(const QUrl &u);
 };
 
 #endif

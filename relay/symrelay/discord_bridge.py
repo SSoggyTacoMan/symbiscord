@@ -10,6 +10,7 @@ DMs and group DMs appear to the phone as one pseudo-server, DM_GUILD ("0").
 
 from __future__ import annotations
 
+import io
 import logging
 
 import discord
@@ -265,7 +266,9 @@ class Bridge:
         if u is None:
             return {"id": None, "name": "(connecting)", "avatar": None}
         av = u.display_avatar.replace(size=64, static_format="png").url
-        return {"id": str(u.id), "name": u.display_name, "avatar": media_path(av, 40, circle=True)}
+        status = str(self.client.status)
+        return {"id": str(u.id), "name": u.display_name, "avatar": media_path(av, 40, circle=True),
+                "status": "invisible" if status == "offline" else status}
 
     def guilds(self) -> list[dict]:
         out = []
@@ -291,9 +294,13 @@ class Bridge:
 
     def _chan(self, ch) -> dict:
         if isinstance(ch, PRIVATE):
+            icon = None
             if isinstance(ch, discord.DMChannel):
                 r = ch.recipient
                 name, kind = (r.display_name if r else "Unknown user"), "dm"
+                if r is not None and r.display_avatar:
+                    av = r.display_avatar.replace(size=64, static_format="png").url
+                    icon = media_path(av, 40, circle=True)
             else:
                 name = ch.name or ", ".join(u.display_name for u in ch.recipients) or "Group"
                 kind = "group"
@@ -301,6 +308,7 @@ class Bridge:
                 "id": str(ch.id),
                 "name": name,
                 "kind": kind,
+                "icon": icon or avatar_path(name, 40),
                 "category": None,
                 "position": -(ch.last_message_id or 0),  # most recent conversation first
                 "topic": "",
@@ -380,6 +388,27 @@ class Bridge:
             raise BackendError(502, "discord_error", str(e.text or e)[:200])
         return self.render(m)
 
+    async def send_photo(self, channel_id: int, content: str, nonce: str | None, reply_to: int | None,
+                         data: bytes, filename: str) -> dict:
+        ch = self._channel(channel_id)
+        ref = None
+        if reply_to:
+            ref = discord.MessageReference(message_id=reply_to, channel_id=channel_id, fail_if_not_exists=False)
+        try:
+            m = await ch.send(
+                content or None,
+                file=discord.File(io.BytesIO(data), filename=filename),
+                nonce=nonce,
+                reference=ref,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False),
+            )
+        except discord.Forbidden:
+            raise BackendError(403, "forbidden", "you can't send pictures here")
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+        return self.render(m)
+
     async def edit(self, channel_id: int, message_id: int, content: str) -> dict:
         pm = self._channel(channel_id).get_partial_message(message_id)
         try:
@@ -417,6 +446,36 @@ class Bridge:
             raise BackendError(404, "unknown_message")
         except discord.Forbidden:
             raise BackendError(403, "forbidden", "you can't react here")
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+
+    async def set_status(self, status: str) -> None:
+        try:
+            # edit_settings (the default) saves it to the account, like the official
+            # clients do, so it sticks across sessions and devices.
+            await self.client.change_presence(status=discord.Status(status))
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+
+    async def mentions(self, before: int | None, limit: int) -> list[dict]:
+        try:
+            found = [m async for m in self.client.recent_mentions(
+                limit=limit, before=discord.Object(id=before) if before else discord.utils.MISSING)]
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+        out = []
+        for m in found:
+            ch = self.client.get_channel(m.channel.id)
+            if ch is not None and self._readable(ch):
+                out.append(self.render(m))
+        return out
+
+    async def pins(self, channel_id: int) -> list[dict]:
+        ch = self._channel(channel_id)
+        try:
+            return [self.render(m) async for m in ch.pins(limit=50)]
+        except discord.Forbidden:
+            raise BackendError(403, "forbidden", "you can't see this channel's pins")
         except discord.HTTPException as e:
             raise BackendError(502, "discord_error", str(e.text or e)[:200])
 

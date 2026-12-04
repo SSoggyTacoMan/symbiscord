@@ -324,3 +324,116 @@ async def test_own_messages_carry_editable_raw_and_shortcodes_become_emoji(env):
     assert m["raw"] == ":thumbs_up: at 12:30:45 :nope:"
     body = await (await client.get(f"/messages?channel={GENERAL}&limit=50", headers=H)).json()
     assert all("raw" not in x for x in body["messages"] if not x["mine"])
+
+
+async def test_set_status(env):
+    client, relay, backend = env
+    seq = relay.hub.seq
+    r = await client.post("/status", json={"status": "dnd"}, headers=H)
+    assert r.status == 200 and (await r.json())["status"] == "dnd"
+    assert backend.me()["status"] == "dnd"
+    body = await (await client.get("/bootstrap", headers=H)).json()
+    assert body["me"]["status"] == "dnd"
+    ev = await _events(client, relay, seq)
+    assert [e["status"] for e in ev if e["type"] == "presence"] == ["dnd"]
+    r = await client.post("/status", json={"status": "away"}, headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_status"
+
+
+async def test_mentions_inbox_newest_first_with_where(env):
+    client, relay, backend = env
+    gen, dm = int(GENERAL), 940000000000000001
+    uid = next(iter(backend._history[gen][0:1]))["author"]["id"]
+    a = backend._make(gen, int(uid), "hey <@" + str(ME_ID) + "> look")
+    backend._post(gen, a)
+    b = backend._make(dm, 910000000000000001, "psst")
+    backend._post(dm, b)
+    body = await (await client.get("/mentions?limit=2", headers=H)).json()
+    ids = [m["id"] for m in body["messages"]]
+    assert ids == [b["id"], a["id"]] and body["more"]
+    assert body["messages"][0]["where"] == "@Aino"
+    assert body["messages"][1]["where"] == "#general · Nokia Nostalgia"
+    older = await (await client.get("/mentions?before=" + a["id"], headers=H)).json()
+    assert all(int(m["id"]) < int(a["id"]) for m in older["messages"])
+
+
+async def test_pins(env):
+    client, relay, backend = env
+    body = await (await client.get(f"/pins?channel={GENERAL}", headers=H)).json()
+    assert body["channel"] == GENERAL
+    assert [m["id"] for m in body["messages"]] == list(reversed(backend._pinned[int(GENERAL)]))
+    r = await client.get("/pins?channel=123", headers=H)
+    assert r.status == 404
+    r = await client.get("/pins", headers=H)
+    assert r.status == 400
+
+
+def _jpeg(size=(64, 48), exif: bytes | None = None) -> bytes:
+    buf = io.BytesIO()
+    img = Image.new("RGB", size, (200, 30, 30))
+    if exif is not None:
+        img.save(buf, "JPEG", exif=exif)
+    else:
+        img.save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _form(fields: dict, data: bytes | None, filename="photo.jpg"):
+    import aiohttp
+    form = aiohttp.FormData(default_to_multipart=True)
+    for k, v in fields.items():
+        form.add_field(k, v)
+    if data is not None:
+        form.add_field("file", data, filename=filename, content_type="image/jpeg")
+    return form
+
+
+async def test_upload_photo_posts_and_strips_exif(env):
+    client, relay, backend = env
+    ex = Image.Exif()
+    ex[0x010F] = "Nokia"          # Make
+    ex[0x8825] = {2: (60.0, 10.0, 0.0)}  # GPS info (latitude)
+    data = _jpeg(exif=ex.tobytes())
+    r = await client.post("/upload", data=_form({"channel": GENERAL, "content": "look :fire:", "nonce": "n1"}, data),
+                          headers=H)
+    assert r.status == 200, await r.text()
+    msg = (await r.json())["message"]
+    assert msg["mine"] and msg["text"] == "look :fire:" and msg["attachments"][0]["name"] == "photo.jpg"
+    sent = backend.last_photo
+    with Image.open(io.BytesIO(sent)) as im:
+        assert im.format == "JPEG" and not im.info.get("exif")
+    # the same nonce again: the same message, nothing posted twice
+    before = len(backend._history[int(GENERAL)])
+    r = await client.post("/upload", data=_form({"channel": GENERAL, "nonce": "n1"}, data), headers=H)
+    assert (await r.json())["message"]["id"] == msg["id"]
+    assert len(backend._history[int(GENERAL)]) == before
+
+
+async def test_upload_clean_jpeg_passes_through(env):
+    client, relay, backend = env
+    data = _jpeg()
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, data), headers=H)
+    assert r.status == 200
+    assert backend.last_photo == data
+
+
+async def test_upload_refusals(env):
+    client, relay, backend = env
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, b"not a picture"), headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_photo"
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, None), headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "missing_param"
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, b"\xff" * (1024 * 1024 + 10)), headers=H)
+    assert r.status == 413
+    r = await client.post("/upload", data=_form({"channel": "123"}, _jpeg()), headers=H)
+    assert r.status == 404
+    r = await client.post("/upload", json={"channel": GENERAL}, headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_upload"
+    r = await client.post("/upload", data=_form({"channel": GENERAL, "evil": "x"}, _jpeg()), headers=H)
+    assert r.status == 400
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, _jpeg()))
+    assert r.status == 401
+    gif = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(gif, "GIF")
+    r = await client.post("/upload", data=_form({"channel": GENERAL}, gif.getvalue()), headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_photo"

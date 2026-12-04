@@ -16,7 +16,7 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | `{ok, app:"symrelay", version, auth_required, authed, [ready, me, epoch, seq]}` |
-| GET | `/bootstrap` | Everything for launch in one round trip: `{epoch, seq, ready, signed_in, me, guilds:[{id,name,icon,unread,mentions,has_unread, channels:[{id,name,kind,category,position,topic,guild,unread,mentions,has_unread}]}]}`. `signed_in:false` → show the sign-in page. Guild `"0"` holds DMs; `kind` is `text`, `dm` or `group`. |
+| GET | `/bootstrap` | Everything for launch in one round trip: `{epoch, seq, ready, signed_in, me:{id,name,avatar,status}, guilds:[{id,name,icon,unread,mentions,has_unread, channels:[{id,name,kind,icon?,category,position,topic,guild,unread,mentions,has_unread}]}]}`. `signed_in:false` → show the sign-in page. Guild `"0"` holds DMs; `kind` is `text`, `dm` or `group`; DM channels carry an `icon` (the other person's avatar, or a letter avatar). `me.status` is `online`, `idle`, `dnd` or `invisible`. |
 | GET | `/guilds` | `{guilds:[...]}` (same objects as above, without channels) |
 | GET | `/channels?guild=ID` | `{guild, channels:[...]}` |
 | GET | `/messages?channel=ID[&before=ID│&after=ID][&limit=1..100]` | `{channel, messages:[...oldest first], more_before?, gap?}`. With `after`, `gap:true` means the phone fell too far behind: replace the list with the returned latest page. |
@@ -24,6 +24,10 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | POST | `/edit` | `{channel, message, content}` → `{message}`. Your own messages only (`403 not_yours`); same content rules and rate limit as sending. |
 | POST | `/delete` | `{channel, message}` → `{ok}`. Your own messages only. Already gone at Discord counts as done. |
 | POST | `/react` | `{channel, message, emoji, on?}` → `{ok}`. `emoji` is a reaction `key` (the emoji itself, or `name:id` for a custom one); `on:false` removes yours. The change arrives as an `edit` event. `400 bad_emoji` for anything else. |
+| POST | `/upload` | `multipart/form-data` with `channel`, `content?` (the caption), `nonce?`, `reply_to?` and `file` (a JPEG or PNG, ≤ 1 MiB) → `{message}`. The relay re-encodes anything that isn't already a clean JPEG (EXIF stripped, ≤ 2560 px). Same nonce and rate-limit rules as `/messages`. `400 bad_photo` for anything that isn't such a picture, `413 too_big`. Direct mode takes JSON instead, with `path` (a picture file on the phone) in place of `file`. |
+| POST | `/status` | `{status}` (`online`, `idle`, `dnd`, `invisible`) → `{status}`. Saved to the account's settings, like the official clients. Everyone's phones get a `presence` event. `400 bad_status` otherwise. |
+| GET | `/mentions[?before=ID][&limit=1..50]` | Recent pings (Discord keeps a week), newest first: `{messages:[...], more}`. Each message also has `where`: `"#general · Server"`, `"@Name"` for a DM, or a group DM's name. Only channels the phone can open. |
+| GET | `/pins?channel=ID` | `{channel, messages:[...]}`: the channel's pinned messages, most recently pinned first |
 | POST | `/typing` | `{channel}`: shows "you are typing" on Discord for ~10 s |
 | POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
 | GET | `/events?since=SEQ&epoch=E[&channel=ID][&timeout=0..30]` | Long-poll, see below |
@@ -86,7 +90,7 @@ The relay keeps a numbered log (last 2000 events). The phone holds one `/events`
 3. The response arrives as soon as there's something relevant, or after the timeout with `events: []`. Store the returned `seq`, handle events, repeat.
 4. `reset: true` means the relay restarted (new epoch) or you fell out of the buffer: call `/bootstrap` again and reload the open channel.
 
-`channel` filters: `msg`, `edit`, `del` and `typing` only arrive for the open channel; `unread`, `status` and `tree` always arrive.
+`channel` filters: `msg`, `edit`, `del` and `typing` only arrive for the open channel; `unread`, `status`, `presence` and `tree` always arrive.
 
 | type | fields |
 |---|---|
@@ -96,6 +100,7 @@ The relay keeps a numbered log (last 2000 events). The phone holds one `/events`
 | `typing` | `channel, user, user_id` (show for ~9 s) |
 | `unread` | `channel, guild, unread, mentions, has_unread, ping?{author, text, channel_name, id}`. `ping` = play the mention tone |
 | `status` | `ready`: is the relay's Discord gateway connected? |
+| `presence` | `status`: your status changed (on this or another device) |
 | `tree` | guilds/channels changed: re-bootstrap |
 
 ## Sending

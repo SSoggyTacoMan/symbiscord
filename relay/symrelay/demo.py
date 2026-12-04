@@ -82,12 +82,16 @@ class DemoBackend:
         self._task: asyncio.Task | None = None
         self._channels = {
             cid: {"id": str(cid), "name": name, "category": cat, "position": i, "topic": "",
-                  "guild": str(gid), "last_message_id": None, "kind": "dm" if gid == DM_GUILD else "text"}
+                  "guild": str(gid), "last_message_id": None, "kind": "dm" if gid == DM_GUILD else "text",
+                  **({"icon": avatar_path(name, 40)} if gid == DM_GUILD else {})}
             for gid, _, chans in GUILDS
             for i, (cid, name, cat) in enumerate(chans)
         }
         self._history: dict[int, list[dict]] = {cid: [] for cid in self._channels}
+        self._status = "online"
         self._seed_history()
+        general = self._history[930000000000000001]
+        self._pinned = {930000000000000001: [general[0]["id"], general[3]["id"]]}
 
     # ---------------------------------------------------------------- rendering
     def _resolvers(self) -> Resolvers:
@@ -159,7 +163,7 @@ class DemoBackend:
             self._task.cancel()
 
     def me(self) -> dict:
-        return {"id": str(ME_ID), "name": "You (demo)", "avatar": avatar_path("Y")}
+        return {"id": str(ME_ID), "name": "You (demo)", "avatar": avatar_path("Y"), "status": self._status}
 
     def guilds(self) -> list[dict]:
         return [{"id": str(gid), "name": name, "icon": avatar_path("@" if gid == DM_GUILD else name, 48)}
@@ -201,6 +205,16 @@ class DemoBackend:
             asyncio.create_task(self._respond(channel_id, int(msg["id"])))
         return msg
 
+    async def send_photo(self, channel_id: int, content: str, nonce: str | None, reply_to: int | None,
+                         data: bytes, filename: str) -> dict:
+        await asyncio.sleep(0.15)
+        self.last_photo = data
+        msg = self._make(channel_id, ME_ID, content, nonce=nonce, reply_to=reply_to)
+        msg["attachments"] = [{"name": filename, "size": len(data), "image": True, "w": None, "h": None,
+                               "thumb": None}]
+        self._post(channel_id, msg)
+        return msg
+
     async def typing(self, channel_id: int) -> None:
         return None
 
@@ -227,6 +241,19 @@ class DemoBackend:
         name, _, emoji_id = emoji.partition(":")
         entry = reaction(name, emoji_id or None, 1, False)
         self.relay.ingest_reaction(channel_id, message_id, entry, 1 if on else -1, True)
+
+    async def set_status(self, status: str) -> None:
+        self._status = status
+
+    async def mentions(self, before: int | None, limit: int) -> list[dict]:
+        found = [m for msgs in self._history.values() for m in msgs
+                 if m["highlight"] and not m["mine"] and (before is None or int(m["id"]) < before)]
+        found.sort(key=lambda m: int(m["id"]), reverse=True)
+        return found[:limit]
+
+    async def pins(self, channel_id: int) -> list[dict]:
+        ids = self._pinned.get(channel_id, [])
+        return [m for m in reversed(self._history.get(channel_id, [])) if m["id"] in ids]
 
     # ---------------------------------------------------------------- fake activity
     async def _respond(self, cid: int, reply_to: int) -> None:

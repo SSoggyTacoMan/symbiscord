@@ -3,6 +3,7 @@
 import QtQuick 1.1
 import "js/util.js" as U
 import "js/state.js" as S
+import "js/pending.js" as Pending
 
 Item {
     id: client
@@ -32,6 +33,10 @@ Item {
 
     // ---- navigation ----------------------------------------------------------
     property string meName: ""
+    property string meAvatar: ""
+    property string myStatus: "online"    // online | idle | dnd | invisible (the account's)
+    property int dmMentions: 0            // unread pings across DMs, for the DMs tab
+    property int dmUnread: 0              // DM conversations with anything unread
     property string currentGuild: ""
     property string currentGuildName: ""
     property string currentChannel: ""
@@ -47,12 +52,40 @@ Item {
     property string typingText: ""
     property string rateNote: ""
     property bool viewerAtBottom: true    // set by ChatPage
+    property string focusMid: ""          // a message to show when the channel loads (from Mentions)
     property bool chatVisible: false      // ChatPage is the active page
     property bool appActive: Qt.application.active
 
     property alias guildModel: guildModel
     property alias channelModel: channelModel
     property alias messageModel: messageModel
+    // A new backend or account: pings and pins fetched for the old one don't apply.
+    onConnectionIdChanged: {
+        mentionModel.clear();
+        mentionsLoaded = false;
+        mentionsMore = false;
+        mentionsLoading = false;
+        mentionsFailed = false;
+        pinModel.clear();
+        pinsChannel = "";
+        pinsLoading = false;
+        pinsFailed = false;
+    }
+
+    property alias dmModel: dmModel
+    property alias mentionModel: mentionModel
+    property alias pinModel: pinModel
+
+    // Mentions inbox and pins: fetched on demand, never cached.
+    property bool mentionsLoading: false
+    property bool mentionsFailed: false
+    property bool mentionsMore: false
+    property bool mentionsLoaded: false
+    property int mentionsGen: 0
+    property string pinsChannel: ""
+    property bool pinsLoading: false
+    property bool pinsFailed: false
+    property int pinsGen: 0
 
     signal appended(int count, bool mine)
     signal prepended(int count)
@@ -74,7 +107,18 @@ Item {
     // say so instead of "Can't reach Discord", which would send the user to their WLAN.
     property bool directBroken: direct && directLoader.status === Loader.Error
 
-    ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread
+    ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread (servers only)
+    ListModel { id: dmModel }         // cid, name, icon, kind, unread, mentions, hasUnread (most recent first)
+    ListModel { id: mentionModel }    // U.toItem() + cid, where
+    ListModel { id: pinModel }        // U.toItem()
+    ListModel { id: galleryModel }    // path: the phone's pictures, newest first
+    property alias galleryModel: galleryModel
+    property bool galleryScanning: false
+
+    function scanGallery() {
+        galleryScanning = true;
+        native.galleryScan(240);
+    }
     ListModel { id: channelModel }    // cid, name, category, topic, unread, mentions, hasUnread
     ListModel { id: messageModel }    // see U.toItem()
 
@@ -170,6 +214,11 @@ Item {
         guildModel.clear();
         channelModel.clear();
         messageModel.clear();
+        dmModel.clear();
+        dmMentions = 0;
+        dmUnread = 0;
+        meAvatar = "";
+        myStatus = "online";
         currentGuild = "";
         currentGuildName = "";
         currentChannel = "";
@@ -274,6 +323,7 @@ Item {
     // Absolute URL for a relay-relative media path (Image can't send headers: key goes in the query).
     function mediaUrl(path) {
         if (!path) return "";
+        if (path.indexOf("file:") === 0) return path;   // a local photo (being sent)
         if (direct) return directLoader.item ? directLoader.item.imageUrl(path) : "";
         return relayUrl + path + "&key=" + encodeURIComponent(relayKey);
     }
@@ -389,6 +439,8 @@ Item {
         ready = d.ready;
         stopped = d.stopped || "";
         meName = d.me ? d.me.name : "";
+        meAvatar = d.me && d.me.avatar ? d.me.avatar : "";
+        if (d.me && /^(online|idle|dnd|invisible)$/.test(d.me.status || "")) myStatus = d.me.status;
         signedIn = d.signed_in !== false;
         if (!signedIn) {
             S.guilds = [];
@@ -406,6 +458,15 @@ Item {
             guildModel.clear();
             channelModel.clear();
             messageModel.clear();
+            dmModel.clear();
+            mentionModel.clear();
+            pinModel.clear();
+            mentionsLoaded = false;
+            mentionsMore = false;
+            pinsChannel = "";
+            myStatus = "online";
+            dmMentions = 0;
+            dmUnread = 0;
             currentGuild = "";
             currentGuildName = "";
             currentChannel = "";
@@ -436,7 +497,7 @@ Item {
             for (var j = 0; j < g.channels.length; j++) {
                 var c = g.channels[j];
                 S.channels[c.id] = { id: c.id, name: c.name, guild: g.id, category: c.category || "",
-                                     topic: c.topic || "", kind: c.kind || "text" };
+                                     topic: c.topic || "", kind: c.kind || "text", icon: c.icon || "" };
                 S.unread[c.id] = { unread: c.unread, mentions: c.mentions, has_unread: c.has_unread };
                 S.order[g.id].push(c.id);
             }
@@ -483,10 +544,14 @@ Item {
         return t;
     }
 
+    property string dmGuild: "0"          // DMs and group DMs: one pseudo-server (PROTOCOL.md)
+
     function rebuildGuildModel() {
         guildModel.clear();
+        rebuildDmModel();
         for (var i = 0; i < S.guilds.length; i++) {
             var g = S.guilds[i];
+            if (g.id === dmGuild) continue;   // shown on the DMs tab instead
             var t = guildTotals(g.id);
             guildModel.append({ gid: g.id, name: g.name, icon: g.icon || "",
                                 unread: t.unread, mentions: t.mentions, hasUnread: t.has });
@@ -503,6 +568,45 @@ Item {
                                   prefix: prefixFor(c.kind),
                                   unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread });
         }
+    }
+
+    function rebuildDmModel() {
+        dmModel.clear();
+        var ids = S.order[dmGuild] || [];
+        for (var i = 0; i < ids.length; i++) {
+            var c = S.channels[ids[i]];
+            var u = S.unread[c.id] || { unread: 0, mentions: 0, has_unread: false };
+            dmModel.append({ cid: c.id, name: c.name, icon: c.icon || "", kind: c.kind,
+                             unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread });
+        }
+        dmTotals();
+    }
+
+    function dmTotals() {
+        var t = guildTotals(dmGuild), n = 0;
+        var ids = S.order[dmGuild] || [];
+        for (var i = 0; i < ids.length; i++)
+            if (S.unread[ids[i]] && S.unread[ids[i]].has_unread) n++;
+        dmMentions = t.mentions;
+        dmUnread = n;
+    }
+
+    // A DM with new activity moves to the top, like Discord's DM list.
+    function updateDmRow(cid, u) {
+        for (var i = 0; i < dmModel.count; i++) {
+            if (dmModel.get(i).cid !== cid) continue;
+            dmModel.setProperty(i, "unread", u.unread);
+            dmModel.setProperty(i, "mentions", u.mentions);
+            dmModel.setProperty(i, "hasUnread", u.has_unread);
+            if (u.has_unread && i > 0) {
+                dmModel.move(i, 0, 1);
+                var ids = S.order[dmGuild] || [];
+                var j = ids.indexOf(cid);
+                if (j > 0) { ids.splice(j, 1); ids.unshift(cid); }
+            }
+            break;
+        }
+        dmTotals();
     }
 
     function prefixFor(kind) { return kind === "dm" ? "@" : kind === "group" ? "" : "#"; }
@@ -632,6 +736,8 @@ Item {
             } else if (e.type === "status") {
                 ready = e.ready;
                 stopped = e.stopped || "";
+            } else if (e.type === "presence") {
+                if (/^(online|idle|dnd|invisible)$/.test(e.status || "")) myStatus = e.status;
             } else if (e.type === "tree") {
                 bootstrap(null);
             }
@@ -650,7 +756,8 @@ Item {
             }
         }
         var ch = S.channels[e.channel];
-        if (ch) {
+        if (ch && ch.guild === dmGuild) updateDmRow(e.channel, S.unread[e.channel]);
+        else if (ch) {
             var t = guildTotals(ch.guild);
             for (i = 0; i < guildModel.count; i++) {
                 if (guildModel.get(i).gid === ch.guild) {
@@ -961,7 +1068,9 @@ Item {
         var item = U.toItem({
             id: "local-" + entry.nonce, nonce: entry.nonce, ts: Math.floor(new Date().getTime() / 1000),
             author: { id: "me", name: meName || "You", avatar: "/avatar?s=40&name=" + encodeURIComponent(meName || "Y") },
-            text: entry.content, html: U.escapeHtml(entry.content), mine: true
+            text: entry.content, html: U.escapeHtml(entry.content), mine: true,
+            attachments: entry.photo ? [{ name: "photo.jpg", size: 0, image: true, w: 0, h: 0,
+                                          thumb: U.fileUrl(entry.photo) }] : []
         });
         item.sendState = state;
         item.sendNote = note;
@@ -985,10 +1094,13 @@ Item {
         }
     }
 
-    function send(text, replyTo) {
+    // photo: a picture file's path (PhotoPickerPage), sent with `text` as its caption.
+    function send(text, replyTo, photo) {
         text = U.trim(text);
-        if (text === "" || currentChannel === "") return false;
-        var entry = { nonce: U.nonce(), channel: currentChannel, content: text, replyTo: replyTo || "", state: "sending" };
+        photo = photo || "";
+        if ((text === "" && photo === "") || currentChannel === "") return false;
+        var entry = { nonce: U.nonce(), channel: currentChannel, content: text, replyTo: replyTo || "",
+                      photo: photo, state: "sending" };
         S.outbox.push(entry);
         appendPending(entry, "sending", "");
         if (connState === "online") deliver(entry);
@@ -1001,8 +1113,14 @@ Item {
         setSendState(entry.nonce, "sending", "");
         var body = { channel: entry.channel, content: entry.content, nonce: entry.nonce };
         if (entry.replyTo) body.reply_to = entry.replyTo;
-        request("POST", "/messages", body, function (status, d) {
+        var answer = function (status, d) {
             if (gen !== client.outboxGen) return;    // the mode changed: this send is gone
+            if (entry.photo) client.uploadPct = -1;
+            if (d && d.error === "bad_photo") {
+                // The picture itself can't be sent: retrying won't help.
+                client.setSendState(entry.nonce, "failed", "Not sent: " + (d.detail || "can't send that picture") + ".");
+                return;
+            }
             if (status === 200 && d && d.message) {
                 if (entry.channel === client.currentChannel) client.appendMessages([d.message]);
                 client.dropFromOutbox(entry.nonce);
@@ -1026,7 +1144,63 @@ Item {
                 var why = d && d.detail ? d.detail : (d && d.error ? d.error : "error " + status);
                 client.setSendState(entry.nonce, "failed", "Not sent: " + why + ". Tap to retry.");
             }
-        }, 20000);
+        };
+        if (!entry.photo) {
+            request("POST", "/messages", body, answer, 20000);
+        } else if (direct) {
+            body.path = entry.photo;
+            request("POST", "/upload", body, answer, 130000);
+        } else {
+            relayUpload(body, entry.photo, answer);
+        }
+    }
+
+    // ---- photos in relay mode: native multipart POST to the relay's /upload (XHR
+    // can't send binary). Direct mode does the same inside DirectBackend.
+    property int uploadPct: -1           // the photo being sent, -1 = none
+    function relayUpload(fields, path, cb) {
+        var f = {};
+        for (var k in fields) if (fields.hasOwnProperty(k)) f[k] = String(fields[k]);
+        var id = native.uploadPhoto(relayUrl + "/upload", { "X-Relay-Key": relayKey }, f, "file", path);
+        if (!id) {
+            var later = timerComponent.createObject(client, { interval: 0 });
+            later.triggered.connect(function () {
+                later.destroy();
+                cb(0, { error: "bad_photo", detail: "sending photos needs the relay's https address" });
+            });
+            later.start();
+            return;
+        }
+        var entry = { cb: cb, guard: timerComponent.createObject(client, { interval: 130000 }) };
+        entry.guard.triggered.connect(function () {
+            entry.guard.destroy();
+            if (Pending.uploads[id] !== entry) return;
+            delete Pending.uploads[id];
+            native.httpAbort(id);
+            cb(0, null);
+        });
+        entry.guard.start();
+        Pending.uploads[id] = entry;
+    }
+
+    Connections {
+        target: native
+        onHttpDone: {
+            var entry = Pending.uploads[id];
+            if (!entry) return;                  // not ours (DirectBackend's)
+            delete Pending.uploads[id];
+            entry.guard.stop();
+            entry.guard.destroy();
+            var data = null;
+            try { data = JSON.parse(body); } catch (e) { data = null; }
+            entry.cb(status, data);
+        }
+        onUploadProgress: if (total > 0) client.uploadPct = Math.floor(sent * 100 / total)
+        onGalleryReady: {
+            client.galleryScanning = false;
+            galleryModel.clear();
+            for (var i = 0; i < paths.length; i++) galleryModel.append({ path: String(paths[i]) });
+        }
     }
 
     // ---- your own messages and reactions. done(ok, why) runs only if nothing changed
@@ -1065,6 +1239,66 @@ Item {
             client.removeCached(cid, mid);
             if (cid === client.currentChannel) client.removeMessage(mid);
         });
+    }
+
+    // ---- status, mentions inbox, pins ------------------------------------------
+    function setStatus(st) {
+        if (st === myStatus) return;
+        var old = myStatus;
+        myStatus = st;                         // at once; put back if Discord says no
+        messageAction("/status", { status: st }, function (ok, why) {
+            if (ok) return;
+            if (client.myStatus === st) client.myStatus = old;
+            client.notice("Status not changed: " + why + ".");
+        });
+    }
+
+    function loadMentions(more) {
+        if (more && (mentionsLoading || !mentionsMore)) return;
+        var gen = ++mentionsGen, conn = connectionId;
+        var before = more && mentionModel.count > 0 ? mentionModel.get(mentionModel.count - 1).mid : "";
+        mentionsLoading = true;
+        mentionsFailed = false;
+        request("GET", "/mentions?limit=25" + (before !== "" ? "&before=" + before : ""), null, function (status, d) {
+            if (gen !== client.mentionsGen || conn !== client.connectionId) return;
+            client.mentionsLoading = false;
+            if (status !== 200 || !d || !d.messages) {
+                client.mentionsFailed = true;
+                return;
+            }
+            if (!more) mentionModel.clear();
+            for (var i = 0; i < d.messages.length; i++) {
+                var m = d.messages[i];
+                var it = U.toItem(m);
+                it.cid = String(m.channel);
+                it.where = String(m.where || "");
+                mentionModel.append(it);
+            }
+            client.mentionsMore = !!d.more && d.messages.length > 0;
+            client.mentionsLoaded = true;
+        }, 20000);
+    }
+
+    function loadPins(cid) {
+        var gen = ++pinsGen, conn = connectionId;
+        if (cid !== pinsChannel) pinModel.clear();
+        pinsChannel = cid;
+        pinsLoading = true;
+        pinsFailed = false;
+        request("GET", "/pins?channel=" + cid, null, function (status, d) {
+            if (gen !== client.pinsGen || conn !== client.connectionId) return;
+            client.pinsLoading = false;
+            if (status !== 200 || !d || !d.messages) {
+                client.pinsFailed = true;
+                return;
+            }
+            pinModel.clear();
+            for (var i = 0; i < d.messages.length; i++) {
+                var it = U.toItem(d.messages[i]);
+                it.day = U.dayLabel(it.ts);       // pins span months: date over each one
+                pinModel.append(it);
+            }
+        }, 20000);
     }
 
     function retry(nonce) {

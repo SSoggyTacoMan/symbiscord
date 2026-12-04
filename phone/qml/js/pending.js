@@ -3,3 +3,4 @@
 .pragma library
 
 var calls = {};
+var uploads = {};   // Client.qml: relay-mode photo uploads by native id

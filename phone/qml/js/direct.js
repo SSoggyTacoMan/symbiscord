@@ -12,6 +12,8 @@
 // it; the Node tests in phone/tests fake it):
 //   now() ms, setTimeout(fn, ms) -> handle, clearTimeout(handle), log(text)
 //   http(method, url, headers, body|null, cb(status, text, retryAfterHeader))
+//   upload(url, headers, fields, fileField, path, cb(status, text, retryAfterHeader))
+//            a picture file, shrunk to a JPEG, as multipart/form-data (optional)
 //   gw / ra: {open(url, origin), send(text), close(code)}  (DirectSocket; events come
 //            back through gwOpened/gwMessage/gwClosed and raOpened/raMessage/raClosed)
 //   kvGet(k) -> string|null, kvSet(k, v|null)    (null deletes)
@@ -43,6 +45,8 @@ var CAPABILITIES = 22525;
 
 var MAX_CONTENT = 2000;
 var MAX_REACTIONS = 20;        // render.MAX_REACTIONS
+var STATUSES = { online: 1, idle: 1, dnd: 1, invisible: 1 };   // core.STATUSES
+var MENTIONS_MAX = 50;         // core.MENTIONS_MAX
 // render.EMOJI_KEY_RE: name:id for a custom emoji, else the emoji itself (UTF-16 here).
 var EMOJI_KEY_RE = /^(?:[A-Za-z0-9_~]{1,32}:\d{1,20}|[#*0-9]?[^\x00-\x7f]{1,32})$/;
 var NONCE_TTL = 600000;        // ms a send nonce is remembered (core.NONCE_TTL)
@@ -157,6 +161,21 @@ function base64(bytes, url) {
         out += i + 2 < bytes.length ? B64.charAt(n & 63) : (url ? "" : "=");
     }
     return url ? out.replace(/\+/g, "-").replace(/\//g, "_") : out;
+}
+
+function unbase64(s) {
+    s = String(s || "").replace(/[^A-Za-z0-9+\/]/g, "");
+    var out = [], acc = 0, bits = 0;
+    for (var i = 0; i < s.length; i++) {
+        acc = (acc << 6) | B64.indexOf(s.charAt(i));
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push((acc >> bits) & 255);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    return out;
 }
 
 function uuid4() {
@@ -659,6 +678,7 @@ var floors = {};               // channel -> oldest id from which the cache is g
 var sends = {};                // nonce -> {t, done, msg, err, waiters[]}
 var ackToken = null;
 var subscribed = {};           // guild id -> channel id subscribed to (op 37)
+var myStatus = "online";       // online | idle | dnd | invisible, from the account's settings
 
 function displayName(u) {
     if (!u) return null;
@@ -875,7 +895,9 @@ function dmName(ch) {
 // The relay's Bridge._chan(): what /bootstrap and /channels list
 function chanInfo(ch) {
     if (ch.type === 1 || ch.type === 3) {
-        return { id: ch.id, name: dmName(ch), kind: ch.type === 1 ? "dm" : "group", category: null,
+        var name = dmName(ch), peer = ch.type === 1 ? users[ch.recipients[0]] : null;
+        return { id: ch.id, name: name, kind: ch.type === 1 ? "dm" : "group", category: null,
+                 icon: peer ? mediaPath(cdnAvatar(peer, null, null), 40, true) : avatarPath(name, 40),
                  position: 0, topic: "", guild: DM_GUILD, last_message_id: ch.last,
                  acked_id: acked[ch.id] || null };
     }
@@ -935,7 +957,8 @@ function guildEntries() {
 function meInfo() {
     if (!token) return { id: null, name: "(signed out)", avatar: null };
     if (!me) return { id: null, name: "(connecting)", avatar: null };
-    return { id: me.id, name: displayName(me), avatar: mediaPath(cdnAvatar(me, null, null), 40, true) };
+    return { id: me.id, name: displayName(me), avatar: mediaPath(cdnAvatar(me, null, null), 40, true),
+             status: myStatus };
 }
 
 // ==========================================================================
@@ -1242,7 +1265,7 @@ function channelList(gid) {
     for (var i = 0; i < chs.length; i++) {
         var c = chs[i];
         var st = unreadState(c.id, c.last_message_id, c.acked_id);
-        out.push({ id: c.id, name: c.name, kind: c.kind, category: c.category, position: c.position,
+        out.push({ id: c.id, name: c.name, kind: c.kind, icon: c.icon || null, category: c.category, position: c.position,
                    topic: c.topic, guild: c.guild, unread: st.unread, mentions: st.mentions,
                    has_unread: st.has_unread });
     }
@@ -1373,6 +1396,61 @@ function send(cid, content, nonce, replyTo, cb) {
     });
 }
 
+// A photo (a picture file on the phone), with optional text: Discord's multipart create
+// message. The native side shrinks and re-encodes it (no EXIF leaves the phone).
+// Nonces de-duplicate retries exactly like send().
+function sendPhoto(cid, content, nonce, replyTo, path, cb) {
+    content = emojize(String(content || "").replace(/^\s+/, "").replace(/\s+$/, ""));
+    if (content.length > MAX_CONTENT) return cb(new BackendError(400, "too_long", "max " + MAX_CONTENT + " characters"));
+    if (!/\.(jpe?g|png)$/i.test(path)) return cb(new BackendError(400, "bad_photo", "only JPEG and PNG pictures"));
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
+    if (!E.upload) return cb(new BackendError(501, "not_supported", "this build can't send photos"));
+    if (!superProps && !applyIdentity()) return cb(new BackendError(503, "entropy_unavailable"));
+
+    var t = now(), k;
+    for (k in sends) if (own(sends, k) && t - sends[k].t > NONCE_TTL) delete sends[k];
+    if (nonce && own(sends, nonce)) {
+        var s = sends[nonce];
+        if (s.done) return cb(null, s.msg);
+        s.waiters.push(cb);
+        return;
+    }
+    var wait = bucket.take();
+    if (wait) {
+        var e = new BackendError(429, "rate_limited");
+        e.retryAfter = wait;
+        return cb(e);
+    }
+    var entry = { t: t, done: false, msg: null, waiters: [cb] };
+    if (nonce) sends[nonce] = entry;
+    var payload = { content: expandMentions(cid, content), tts: false, flags: 0,
+                    allowed_mentions: { parse: ["users"], replied_user: false },
+                    attachments: [{ id: "0", filename: "photo.jpg" }] };
+    if (nonce) {
+        payload.nonce = nonce;
+        payload.enforce_nonce = true;
+    }
+    if (replyTo) payload.message_reference = { message_id: String(replyTo), channel_id: cid, fail_if_not_exists: false };
+    E.upload(API + "/channels/" + cid + "/messages", apiHeaders(), { payload_json: JSON.stringify(payload) },
+             "files[0]", path, apiAnswer(function (err, m) {
+        var w = entry.waiters;
+        entry.waiters = [];
+        if (!err && !(m && m.id)) err = new BackendError(502, "discord_error", "no message in Discord's answer");
+        if (err) {
+            if (nonce && sends[nonce] === entry) delete sends[nonce];
+            if (err.status === 403) err = new BackendError(403, "forbidden", "you can't send pictures here");
+            // The picture itself was refused on the phone (unreadable, not a picture).
+            if (err.status === 502 && m && m.error === "bad_photo") err = new BackendError(400, "bad_photo", m.detail || "");
+            for (var i = 0; i < w.length; i++) w[i](err);
+            return;
+        }
+        var msg = renderMsg(m);
+        entry.done = true;
+        entry.msg = msg;
+        for (var j = 0; j < w.length; j++) w[j](null, msg);
+    }));
+}
+
 function resetSession() {
     pendingGuilds = {};
     synced = {};
@@ -1463,25 +1541,34 @@ function applyIdentity() {
 }
 
 // cb(err, data). err: BackendError (+ retryAfter on 429)
-function api(method, path, body, cb) {
-    if (!token) return later(function () { cb(new BackendError(409, "signed_out")); });
-    if (!superProps && !applyIdentity())
-        return later(function () { cb(new BackendError(503, "entropy_unavailable")); });
-    var gen = sessionGen;            // an account switch or shutdown ends this request
-    var headers = {
+function apiHeaders() {
+    return {
         "Authorization": token,
         "Accept": "*/*",
         "X-Super-Properties": superProps,
         "X-Discord-Locale": "en-US",
         "X-Debug-Options": "bugReporterEnabled"
     };
+}
+
+function api(method, path, body, cb) {
+    if (!token) return later(function () { cb(new BackendError(409, "signed_out")); });
+    if (!superProps && !applyIdentity())
+        return later(function () { cb(new BackendError(503, "entropy_unavailable")); });
+    var headers = apiHeaders();
     var data = null;
     if (body !== null && body !== undefined) {
         headers["Content-Type"] = "application/json";
         data = JSON.stringify(body);
     }
+    E.http(method, API + path, headers, data, apiAnswer(cb));
+}
+
+// Discord's answer -> cb(err, json), the same for every kind of request.
+function apiAnswer(cb) {
+    var gen = sessionGen;            // an account switch or shutdown ends this request
     var sentWith = token;
-    E.http(method, API + path, headers, data, function (status, text, retryAfter) {
+    return function (status, text, retryAfter) {
         if (gen !== sessionGen) return;          // another account is signed in now
         var json = null;
         try { json = text ? JSON.parse(text) : null; } catch (e) {}
@@ -1499,7 +1586,7 @@ function api(method, path, body, cb) {
                                     clip(json && json.message ? json.message : "HTTP " + status, 200));
         if (json && json.captcha_key) err.captcha = true;
         cb(err, json);
-    });
+    };
 }
 
 // Newest `limit` messages (before `before`), rendered, oldest first.
@@ -1604,6 +1691,117 @@ function react(cid, mid, emoji, on, cb) {
         null, function (err) {
         if (err && err.status === 403) err = new BackendError(403, "forbidden", "you can't react here");
         cb(err || null);
+    });
+}
+
+// ---- status (Client.change_presence): saved in the account's settings proto, like the
+// official clients, so it sticks across sessions and devices.
+
+// PreloadedUserSettings { status (11): StatusSettings { status (1): StringValue { value (1) } } }
+var STATUS_PATH = [11, 1, 1];
+
+function statusProto(s) {
+    var b = utf8(s), n = b.length;
+    return base64([0x5a, n + 4, 0x0a, n + 2, 0x0a, n].concat(b));
+}
+
+function pbVarint(b, p) {
+    var v = 0, mul = 1, c;
+    do {
+        if (p.i >= p.end || mul > 72057594037927936) return -1;
+        c = b[p.i++];
+        v += (c & 127) * mul;
+        mul *= 128;
+    } while (c & 128);
+    return v;
+}
+
+// The first length-delimited field `field` in b[start, end), as {s, e}; null if absent.
+function pbFind(b, start, end, field) {
+    var p = { i: start, end: end };
+    while (p.i < end) {
+        var key = pbVarint(b, p);
+        if (key < 0) return null;
+        var wt = key % 8, f = Math.floor(key / 8);
+        if (wt === 0) {
+            if (pbVarint(b, p) < 0) return null;
+        } else if (wt === 1) p.i += 8;
+        else if (wt === 5) p.i += 4;
+        else if (wt === 2) {
+            var len = pbVarint(b, p);
+            if (len < 0 || p.i + len > end) return null;
+            if (f === field) return { s: p.i, e: p.i + len };
+            p.i += len;
+        } else return null;
+    }
+    return null;
+}
+
+function statusFromProto(b64) {
+    var b = unbase64(b64), r = { s: 0, e: b.length };
+    for (var k = 0; k < STATUS_PATH.length; k++) {
+        r = pbFind(b, r.s, r.e, STATUS_PATH[k]);
+        if (!r) return null;
+    }
+    var s = "";
+    for (var i = r.s; i < r.e && i - r.s < 16; i++) s += String.fromCharCode(b[i]);
+    return own(STATUSES, s) ? s : null;
+}
+
+function noteStatus(s) {
+    if (!s || s === myStatus) return;
+    myStatus = s;
+    hub.publish("presence", { status: s });
+}
+
+function setStatus(s, cb) {
+    if (!own(STATUSES, s)) throw new BackendError(400, "bad_status", "one of online, idle, dnd, invisible");
+    api("PATCH", "/users/@me/settings-proto/1", { settings: statusProto(s) }, function (err) {
+        if (err) return cb(err);
+        if (gw.state === "open") gwSend({ op: 3, d: { status: s, since: 0, activities: [], afk: false } });
+        noteStatus(s);
+        cb(null, s);
+    });
+}
+
+// ---- mentions inbox and pins (core.Relay.mentions / pins)
+
+function whereLabel(ch) {
+    if (ch.kind === "dm") return "@" + ch.name;
+    if (ch.kind === "group") return ch.name;
+    var g = guilds[ch.guild];
+    return "#" + ch.name + (g && g.name ? " \u00b7 " + g.name : "");
+}
+
+function mentions(before, limit, cb) {
+    limit = Math.max(1, Math.min(MENTIONS_MAX, limit || 25));
+    api("GET", "/users/@me/mentions?limit=" + limit + "&roles=true&everyone=true" + (before ? "&before=" + before : ""),
+        null, function (err, list) {
+        if (err) return cb(err);
+        list = list instanceof Array ? list : [];
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+            var ch = list[i] ? channelInfo(list[i].channel_id) : null;
+            if (!ch) continue;           // a channel we don't show
+            var msg = renderMsg(list[i]);
+            msg.where = whereLabel(ch);
+            out.push(msg);
+        }
+        cb(null, { messages: out, more: list.length >= limit });
+    });
+}
+
+function pins(cid, cb) {
+    if (!channelInfo(cid)) throw new BackendError(404, "unknown_channel");
+    api("GET", "/channels/" + cid + "/messages/pins?limit=50", null, function (err, res) {
+        if (err) {
+            if (err.status === 403) err = new BackendError(403, "forbidden", "you can't see this channel's pins");
+            return cb(err);
+        }
+        var items = res && res.items instanceof Array ? res.items : [], out = [];
+        for (var i = 0; i < items.length; i++)
+            if (items[i] && items[i].message) out.push(renderMsg(items[i].message));
+        cb(null, { channel: cid, messages: out });
     });
 }
 
@@ -1820,6 +2018,7 @@ function subscribeChannel(cid) {
 function onReady(d) {
     me = d.user;
     users = {};
+    myStatus = (d.user_settings_proto && statusFromProto(d.user_settings_proto)) || "online";
     rememberUser(me);
     if (d.auth_token) saveToken(d.auth_token);   // Discord rotated it
     accountSeen(me.id);
@@ -1966,6 +2165,9 @@ function dispatch(t, d) {
     case "MESSAGE_DELETE":
         if (channels[d.channel_id]) ingestDelete(d.channel_id, d.id);
         break;
+    case "USER_SETTINGS_PROTO_UPDATE":      // changed on another device
+        if (d.settings && d.settings.type === 1 && d.settings.proto) noteStatus(statusFromProto(d.settings.proto));
+        break;
     case "MESSAGE_REACTION_ADD":
     case "MESSAGE_REACTION_REMOVE":
         if (channels[d.channel_id] && d.emoji)
@@ -2077,6 +2279,7 @@ function signOut(revoke) {
     E.kvSet("token", null);
     E.kvSet("account_id", null);
     me = null;
+    myStatus = "online";
     users = {};
     guilds = {};
     channels = {};
@@ -2370,6 +2573,16 @@ function route(method, p, body, done) {
             done(null, { message: msg });
         });
         return null;
+    case "POST /upload":
+        needSignIn();
+        var uc = intParam(body.channel);
+        if (uc === null) throw new BackendError(400, "missing_param", "channel");
+        sendPhoto(uc, String(body.content || ""), body.nonce ? clip(String(body.nonce), 25) : null,
+                  intParam(body.reply_to), String(body.path || ""), function (err, msg) {
+            if (err) return done(err);
+            done(null, { message: msg });
+        });
+        return null;
     case "POST /edit":
         needSignIn();
         var ec = intParam(body.channel), em = intParam(body.message);
@@ -2392,6 +2605,22 @@ function route(method, p, body, done) {
         react(rc2, rm, clip(String(body.emoji || ""), 80), body.on !== false, function (err) {
             done(err, err ? null : { ok: true });
         });
+        return null;
+    case "POST /status":
+        needSignIn();
+        setStatus(clip(String(body.status || ""), 16), function (err, st) {
+            done(err, err ? null : { status: st });
+        });
+        return null;
+    case "GET /mentions":
+        needSignIn();
+        mentions(intParam(q.before), parseInt(q.limit, 10) || 25, done);
+        return null;
+    case "GET /pins":
+        needSignIn();
+        var pc = intParam(q.channel);
+        if (pc === null) throw new BackendError(400, "missing_param", "channel");
+        pins(pc, done);
         return null;
     case "POST /typing":
         needSignIn();
