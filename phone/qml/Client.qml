@@ -1097,17 +1097,18 @@ Item {
         if (cid === "") return;
         text = String(text);
         if (text.length > 4000) text = text.substring(0, 4000);
+        delete S.drafts[cid];
         S.drafts[cid] = text;
         saveDrafts();
     }
     // Keep the most recent 30 non-empty drafts; the settings DB is small and shared.
     function saveDrafts() {
-        var out = {}, n = 0;
+        var out = {}, keys = [];
         for (var k in S.drafts) {
-            if (!S.drafts[k]) continue;
-            out[k] = S.drafts[k];
-            if (++n >= 30) break;
+            if (S.drafts[k]) keys.push(k);
         }
+        for (var i = Math.max(0, keys.length - 30); i < keys.length; i++)
+            out[keys[i]] = S.drafts[keys[i]];
         setSetting("drafts", JSON.stringify(out));
     }
 }

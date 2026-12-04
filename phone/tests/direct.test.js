@@ -956,33 +956,36 @@ test("GUILD_CREATE without members fetches our roles before building the tree", 
     assert.deepEqual(g.channels.map((c) => c.name), ["staff-only"]);
 });
 
-test("a repeated GUILD_CREATE for a known guild installs its new channels", () => {
+test("a repeated GUILD_CREATE refreshes known guild metadata and channel permissions", () => {
     const gid = "200000000000000098", one = "300000000000000097", two = "300000000000000096";
     const pending = [];
     const d = boot({ routes: [(r) => {
         if (r.url.endsWith("/users/@me/guilds/" + gid + "/member")) pending.push(r.cb);
     }] });
-    const frame = (channels) => ({
+    const frame = (channels, name, perms) => ({
         id: gid,
-        properties: { name: "Known Server" },
-        roles: [{ id: gid, name: "@everyone", permissions: String(1024 | 65536), position: 0, color: 0 }],
+        properties: { name },
+        roles: [{ id: gid, name: "@everyone", permissions: String(perms), position: 0, color: 0 }],
         channels: channels,
     });
-    d.dispatch("GUILD_CREATE", frame([{ id: one, type: 0, name: "one" }]));
+    d.dispatch("GUILD_CREATE", frame([{ id: one, type: 0, name: "one" }], "Known Server", 1024 | 65536));
     assert.equal(pending.length, 1, "roles are fetched for the first create");
     pending.shift()(403, JSON.stringify({ message: "no member" }));
     let g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
     assert.deepEqual(g.channels.map((c) => c.name), ["one"]);
 
-    // A second full GUILD_CREATE (e.g. after a reconnect) carries a new channel while
-    // the self member is still unknown; it must not be dropped because the guild exists.
-    d.dispatch("GUILD_CREATE", frame([{ id: two, type: 0, name: "two" }]));
+    // The updated role loses View Channel; only the new channel grants it explicitly.
+    d.dispatch("GUILD_CREATE", frame([{
+        id: two, type: 0, name: "two",
+        permission_overwrites: [{ id: gid, type: 0, allow: "1024", deny: "0" }],
+    }], "Renamed Server", 65536));
     g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
-    assert.ok(g.channels.some((c) => c.name === "two"), "new channel is installed at once");
+    assert.deepEqual(g.channels.map((c) => c.name), ["two"], "updated permissions apply before the fetch");
+    assert.equal(g.name, "Renamed Server");
     assert.equal(pending.length, 1);
     pending.shift()(403, JSON.stringify({ message: "no member" }));
     g = d.run("GET", "/bootstrap").data.guilds.find((x) => x.id === gid);
-    assert.ok(g.channels.some((c) => c.name === "two"), "still there after the role fetch");
+    assert.deepEqual(g.channels.map((c) => c.name), ["two"], "updated permissions survive a failed fetch");
 });
 
 test("a deleted channel is dropped from the gateway subscription", () => {

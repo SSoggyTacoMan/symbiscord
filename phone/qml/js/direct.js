@@ -766,10 +766,10 @@ function addGuildChannels(g) {
 // channel tree is built: role-gated channels depend on those roles.
 function fetchSelfMember(g) {
     pendingGuilds[g.id] = g;
-    // Add the snapshot's channels now (also for an already-known guild: a repeated
-    // GUILD_CREATE can carry new or renamed channels) so later gateway updates and
-    // deletes win while the roles are fetched.
-    addGuildChannels(g);
+    // Apply channels now so later gateway updates and deletes win while we fetch
+    // the member. Refresh known guild metadata before checking channel permissions.
+    if (own(guilds, g.id)) addGuild(g);
+    else addGuildChannels(g);
     g.channels = [];
     api("GET", "/users/@me/guilds/" + g.id + "/member", null, function (err, m) {
         if (!token || pendingGuilds[g.id] !== g) return;
