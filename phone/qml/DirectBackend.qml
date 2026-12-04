@@ -8,6 +8,7 @@ import QtQuick 1.1
 import Symbiscord 1.0
 import "js/direct.js" as D
 import "js/emoji.js" as Emoji
+import "js/pending.js" as Pending
 
 Item {
     id: backend
@@ -57,7 +58,10 @@ Item {
 
     // ---- HTTP to discord.com. The network manager adds the browser headers QML may
     // not set (pinning.h + native.setDiscordHeaders).
+    // Qt 4.7's XMLHttpRequest only allows GET, HEAD, POST and PUT: PATCH (edit) and
+    // DELETE (delete, remove a reaction) go through native.httpCustom instead.
     function http(method, url, headers, body, cb) {
+        if (method === "PATCH" || method === "DELETE") return nativeHttp(method, url, headers, body, cb);
         var xhr = new XMLHttpRequest();
         var finished = false;
         var guard = setTimeout(function () {
@@ -81,6 +85,36 @@ Item {
         }
         if (body !== null && body !== undefined) xhr.send(body);
         else xhr.send();
+    }
+
+    function nativeHttp(method, url, headers, body, cb) {
+        var hs = {};
+        for (var k in headers)
+            if (headers.hasOwnProperty(k) && headers[k] !== null && headers[k] !== undefined) hs[k] = String(headers[k]);
+        var id = native.httpCustom(method, url, hs, body === null || body === undefined ? "" : String(body));
+        if (!id) {
+            setTimeout(function () { cb(0, "", null); }, 0);
+            return;
+        }
+        var entry = { cb: cb, guard: null };
+        entry.guard = setTimeout(function () {
+            if (Pending.calls[id] !== entry) return;
+            delete Pending.calls[id];
+            native.httpAbort(id);
+            cb(0, "", null);
+        }, 20000);
+        Pending.calls[id] = entry;
+    }
+
+    Connections {
+        target: native
+        onHttpDone: {
+            var entry = Pending.calls[id];
+            if (!entry) return;
+            delete Pending.calls[id];
+            backend.clearTimeout(entry.guard);
+            entry.cb(status, body, retryAfter === "" ? null : retryAfter);
+        }
     }
 
     // ---- storage: the app's private settings database (also holds the token here)

@@ -222,3 +222,105 @@ def test_token_bucket():
     assert b.take() == 1.5
     t[0] = 1.5
     assert b.take() == 0
+
+
+async def _events(client, relay, seq):
+    q = f"/events?since={seq}&epoch={relay.hub.epoch}&channel={GENERAL}&timeout=0"
+    return (await (await client.get(q, headers=H)).json())["events"]
+
+
+async def test_edit_own_message(env):
+    client, relay, _ = env
+    m = (await (await client.post("/messages", json={"channel": GENERAL, "content": "typo"}, headers=H)).json())["message"]
+    seq = relay.hub.seq
+    r = await client.post("/edit", json={"channel": GENERAL, "message": m["id"], "content": "fixed"}, headers=H)
+    assert r.status == 200
+    out = (await r.json())["message"]
+    assert out["id"] == m["id"] and out["text"] == "fixed" and out["edited"]
+    ev = await _events(client, relay, seq)
+    assert [e["message"]["text"] for e in ev if e["type"] == "edit"] == ["fixed"]
+    assert relay.store.get(int(m["id"]))["text"] == "fixed"
+
+
+async def test_edit_and_delete_refuse_other_peoples_messages(env):
+    client, relay, _ = env
+    body = await (await client.get(f"/messages?channel={GENERAL}&limit=50", headers=H)).json()
+    theirs = next(m for m in body["messages"] if not m["mine"])
+    r = await client.post("/edit", json={"channel": GENERAL, "message": theirs["id"], "content": "x"}, headers=H)
+    assert r.status == 403 and (await r.json())["error"] == "not_yours"
+    r = await client.post("/delete", json={"channel": GENERAL, "message": theirs["id"]}, headers=H)
+    assert r.status == 403
+    r = await client.post("/delete", json={"channel": GENERAL, "message": "1"}, headers=H)
+    assert r.status == 404
+    r = await client.post("/edit", json={"channel": GENERAL, "content": "x"}, headers=H)
+    assert r.status == 400
+
+
+async def test_delete_own_message(env):
+    client, relay, backend = env
+    m = (await (await client.post("/messages", json={"channel": GENERAL, "content": "oops"}, headers=H)).json())["message"]
+    seq = relay.hub.seq
+    r = await client.post("/delete", json={"channel": GENERAL, "message": m["id"]}, headers=H)
+    assert r.status == 200
+    assert [e["id"] for e in await _events(client, relay, seq) if e["type"] == "del"] == [m["id"]]
+    assert relay.store.get(int(m["id"])) is None
+    assert all(x["id"] != m["id"] for x in backend._history[int(GENERAL)])
+
+
+async def test_reactions_add_remove_and_others(env):
+    client, relay, _ = env
+    body = await (await client.get(f"/messages?channel={GENERAL}&limit=5", headers=H)).json()
+    mid = body["messages"][-1]["id"]
+    seq = relay.hub.seq
+    r = await client.post("/react", json={"channel": GENERAL, "message": mid, "emoji": "👍"}, headers=H)
+    assert r.status == 200
+    ev = [e for e in await _events(client, relay, seq) if e["type"] == "edit"]
+    assert ev[-1]["message"]["reactions"] == [{"key": "👍", "label": ":thumbs_up:", "n": 1, "me": True}]
+    assert not ev[-1]["message"]["edited"], "a reaction is not an edit"
+
+    # Someone else adds the same emoji, then a custom one; our echo is not counted twice.
+    from symrelay.render import reaction
+    relay.ingest_reaction(int(GENERAL), int(mid), reaction("👍", None, 1, False), 1, False)
+    relay.ingest_reaction(int(GENERAL), int(mid), reaction("👍", None, 1, False), 1, True)
+    relay.ingest_reaction(int(GENERAL), int(mid), reaction("pepe", 42, 1, False), 1, False)
+    rx = relay.store.get(int(mid))["reactions"]
+    assert [(x["key"], x["n"], x["me"]) for x in rx] == [("👍", 2, True), ("pepe:42", 1, False)]
+
+    r = await client.post("/react", json={"channel": GENERAL, "message": mid, "emoji": "👍", "on": False}, headers=H)
+    assert r.status == 200
+    rx = relay.store.get(int(mid))["reactions"]
+    assert [(x["key"], x["n"], x["me"]) for x in rx] == [("👍", 1, False), ("pepe:42", 1, False)]
+
+    relay.ingest_reaction_clear(int(GENERAL), int(mid), "pepe:42")
+    assert [x["key"] for x in relay.store.get(int(mid))["reactions"]] == ["👍"]
+    relay.ingest_reaction_clear(int(GENERAL), int(mid))
+    assert relay.store.get(int(mid))["reactions"] == []
+
+
+async def test_react_validates_the_emoji(env):
+    client, *_ = env
+    body = await (await client.get(f"/messages?channel={GENERAL}&limit=5", headers=H)).json()
+    mid = body["messages"][-1]["id"]
+    for bad in ["", "../../users/@me", "a/b", "x" * 40, "name:notanid"]:
+        r = await client.post("/react", json={"channel": GENERAL, "message": mid, "emoji": bad}, headers=H)
+        assert r.status == 400, bad
+    r = await client.post("/react", json={"channel": GENERAL, "message": "1", "emoji": "👍"}, headers=H)
+    assert r.status == 404
+
+
+async def test_own_messages_carry_editable_raw_and_shortcodes_become_emoji(env):
+    client, relay, backend = env
+    sent = []
+    real_send = backend.send
+
+    async def spy(channel_id, content, nonce, reply_to):
+        sent.append(content)
+        return await real_send(channel_id, content, nonce, reply_to)
+
+    backend.send = spy
+    r = await client.post("/messages", json={"channel": GENERAL, "content": ":thumbs_up: at 12:30:45 :nope:"}, headers=H)
+    m = (await r.json())["message"]
+    assert sent == ["👍 at 12:30:45 :nope:"]
+    assert m["raw"] == ":thumbs_up: at 12:30:45 :nope:"
+    body = await (await client.get(f"/messages?channel={GENERAL}&limit=50", headers=H)).json()
+    assert all("raw" not in x for x in body["messages"] if not x["mine"])

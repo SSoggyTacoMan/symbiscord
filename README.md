@@ -46,7 +46,8 @@ Both modes have the same features; you pick one in Connection settings.
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
-- Long-press a message: timestamp, Reply, Copy text, Mention author.
+- Long-press a message: timestamp, Reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
 - Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
@@ -124,7 +125,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 44 Node tests incl. render parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 49 Node tests incl. render and emoji parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

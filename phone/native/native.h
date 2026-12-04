@@ -5,20 +5,25 @@
 //  - Which host the relay's trust-on-first-use certificate pin applies to (only that one).
 //  - Direct mode's QR sign-in crypto (RSA-2048 keygen on a worker thread, OAEP decrypt).
 //  - Secure random bytes from the OS.
+//  - HTTP verbs QML's XMLHttpRequest refuses in Qt 4.7 (PATCH, DELETE), for discord.com.
 
 #ifndef SYMBISCORD_NATIVE_H
 #define SYMBISCORD_NATIVE_H
 
 #include <QtCore/QByteArray>
+#include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QMutex>
 #include <QtCore/QObject>
 #include <QtCore/QPair>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtCore/QThread>
 #include <QtCore/QVariant>
 
 struct ra_key;
+class QNetworkAccessManager;
+class QNetworkReply;
 
 class KeygenThread : public QThread
 {
@@ -64,12 +69,21 @@ public:
     Q_INVOKABLE void raForget();
     Q_INVOKABLE void setQrText(const QString &text);               // drawn by image://symbiscord/qr/...
 
+    // PATCH/DELETE to https://discord.com through the app's network manager (so the
+    // browser headers apply). Returns an id for httpDone/httpAbort; 0 = refused.
+    void setNetworkAccessManager(QNetworkAccessManager *nam) { m_nam = nam; }
+    Q_INVOKABLE int httpCustom(const QString &method, const QString &url,
+                               const QVariantMap &headers, const QString &body);
+    Q_INVOKABLE void httpAbort(int id);
+
 signals:
     void raReady();
     void raFailed(const QString &reason);
+    void httpDone(int id, int status, const QString &body, const QString &retryAfter);
 
 private slots:
     void keygenDone();
+    void httpFinished();
 
 private:
     QByteArray decrypt(const QString &b64, bool *ok);
@@ -78,6 +92,9 @@ private:
     ra_key *m_key;
     QString m_spki;
     QString m_fingerprint;
+    QNetworkAccessManager *m_nam;
+    int m_nextHttp;
+    QHash<int, QPointer<QNetworkReply> > m_http;
 };
 
 #endif

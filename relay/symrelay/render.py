@@ -61,6 +61,18 @@ def demojize(text: str) -> str:
     return _emoji.demojize(text)
 
 
+def emojize(text: str) -> str:
+    """:shortcode: (the names demojize shows on the phone) back to emoji, for sending."""
+    if _emoji is None or ":" not in text:
+        return text
+    return _emoji.emojize(text)
+
+
+def editable(raw: str) -> str:
+    """Your own message's content for the edit box: as sent, emoji as :shortcodes:."""
+    return demojize(raw).replace("\ufe0f", "")
+
+
 def to_text(raw: str, r: Resolvers) -> str:
     """Resolve mentions/emoji/timestamps into readable plain text."""
     s = USER_RE.sub(lambda m: "@" + (r.user(int(m.group(1))) or "unknown"), raw)
@@ -136,3 +148,39 @@ def avatar_path(name: str, size: int = 40) -> str:
     from urllib.parse import quote
 
     return "/avatar?s=" + str(size) + "&name=" + quote(name, safe="")
+
+
+# ---------------------------------------------------------------------- reactions
+# A reaction as the phone sees it: `key` is what Discord's reaction endpoints take
+# (the emoji itself, or name:id for a custom one), `label` what the phone shows.
+EMOJI_KEY_RE = re.compile(r"^(?:[\w~]{1,32}:\d{1,20}|[#*0-9]?[^\x00-\x7f]{1,16})$")
+MAX_REACTIONS = 20  # per message, as Discord caps distinct reactions
+
+
+def reaction(name: str | None, emoji_id: int | str | None, count: int, me: bool) -> dict | None:
+    if emoji_id:
+        key = (name or "_") + ":" + str(emoji_id)
+        label = ":" + (name or "emoji") + ":"
+    elif name:
+        key = name
+        label = demojize(name).replace("️", "")
+    else:
+        return None
+    return {"key": key, "label": label, "n": max(0, int(count)), "me": bool(me)}
+
+
+def apply_reaction(reactions: list[dict] | None, entry: dict, delta: int, mine: bool) -> list[dict]:
+    """A copy of `reactions` with one user's reaction added (delta 1) or removed (-1)."""
+    out = [dict(r) for r in (reactions or [])]
+    hit = next((r for r in out if r["key"] == entry["key"]), None)
+    if hit is None:
+        if delta <= 0 or len(out) >= MAX_REACTIONS:
+            return out
+        hit = {"key": entry["key"], "label": entry["label"], "n": 0, "me": False}
+        out.append(hit)
+    if mine:
+        if hit["me"] == (delta > 0):
+            return out  # already in that state (our own echo of a change we made)
+        hit["me"] = delta > 0
+    hit["n"] = max(0, hit["n"] + (1 if delta > 0 else -1))
+    return [r for r in out if r["n"] > 0]

@@ -1013,3 +1013,134 @@ test("event epochs work without entropy and gateway identity waits for valid UUI
     assert.ok(nextEpoch);
     assert.notEqual(nextEpoch, firstEpoch);
 });
+
+// ---------------------------------------------------------------- reactions, edit, delete
+
+function withMessages(routes) {
+    const theirs = snow(Date.UTC(2026, 11, 3, 11, 58), 1);
+    const mine = snow(Date.UTC(2026, 11, 3, 11, 59), 1);
+    const raw = [
+        msg(mine, GENERAL, ME, "my typo", { guild_id: GUILD }),
+        msg(theirs, GENERAL, ALICE, "hello", {
+            guild_id: GUILD,
+            reactions: [{ emoji: { id: null, name: "\u{1F44D}" }, count: 2, me: false },
+                        { emoji: { id: "777", name: "pepe" }, count: 1, me: true }],
+        }),
+    ];
+    const history = (r) => r.method === "GET" && r.url.indexOf("/channels/" + GENERAL + "/messages?") >= 0 ? [200, raw] : undefined;
+    const d = boot({ routes: (routes || []).concat([history]) });
+    d.run("GET", "/messages?channel=" + GENERAL);   // the channel's history, as when it's opened
+    return { d, theirs, mine };
+}
+
+function channelEvents(d) {
+    return d.run("GET", "/events?since=0&epoch=" + d.run("GET", "/health").data.epoch + "&channel=" + GENERAL + "&timeout=0").data.events;
+}
+
+function lastEdit(d, id) {
+    const ev = channelEvents(d);
+    const edits = ev.filter((e) => e.type === "edit" && e.message.id === id);
+    return edits.length ? edits[edits.length - 1].message : null;
+}
+
+test("reactions: rendered from Discord, kept in step by gateway events", () => {
+    const { d, theirs } = withMessages();
+    const first = d.run("GET", "/messages?channel=" + GENERAL).data.messages.find((m) => m.id === theirs);
+    assert.deepEqual(first.reactions, [
+        { key: "\u{1F44D}", label: ":thumbs_up:", n: 2, me: false },
+        { key: "pepe:777", label: ":pepe:", n: 1, me: true },
+    ]);
+    const ev = (t, user, emoji) => d.dispatch(t, { user_id: user, channel_id: GENERAL, message_id: theirs, guild_id: GUILD, emoji });
+    ev("MESSAGE_REACTION_ADD", ME, { id: null, name: "\u{1F44D}" });
+    ev("MESSAGE_REACTION_ADD", ME, { id: null, name: "\u{1F44D}" });      // our echo, twice: counted once
+    ev("MESSAGE_REACTION_ADD", BOB, { id: null, name: "❤️" });
+    let m = lastEdit(d, theirs);
+    assert.deepEqual(m.reactions.map((r) => [r.label, r.n, r.me]),
+                     [[":thumbs_up:", 3, true], [":pepe:", 1, true], [":red_heart:", 1, false]]);
+    assert.equal(m.edited, false, "a reaction is not an edit");
+    ev("MESSAGE_REACTION_REMOVE", ME, { id: "777", name: "pepe" });
+    d.dispatch("MESSAGE_REACTION_REMOVE_EMOJI", { channel_id: GENERAL, message_id: theirs, emoji: { id: null, name: "❤️" } });
+    m = lastEdit(d, theirs);
+    assert.deepEqual(m.reactions.map((r) => [r.key, r.n, r.me]), [["\u{1F44D}", 3, true]]);
+    d.dispatch("MESSAGE_REACTION_REMOVE_ALL", { channel_id: GENERAL, message_id: theirs });
+    assert.deepEqual(lastEdit(d, theirs).reactions, []);
+    // a message we don't hold is left alone (no event, no crash)
+    d.dispatch("MESSAGE_REACTION_ADD", { user_id: BOB, channel_id: GENERAL, message_id: "1", emoji: { id: null, name: "x" } });
+    assert.equal(lastEdit(d, "1"), null);
+});
+
+test("react: PUT/DELETE on @me with the emoji encoded, validated", () => {
+    const { d, theirs } = withMessages([(r) => /\/reactions\//.test(r.url) ? [204, ""] : undefined]);
+    assert.equal(d.run("POST", "/react", { channel: GENERAL, message: theirs, emoji: "\u{1F44D}" }).status, 200);
+    assert.equal(d.run("POST", "/react", { channel: GENERAL, message: theirs, emoji: "pepe:777", on: false }).status, 200);
+    const calls = d.env.calls.filter((c) => /\/reactions\//.test(c.url));
+    assert.equal(calls[0].method, "PUT");
+    assert.match(calls[0].url, /\/channels\/300000000000000001\/messages\/\d+\/reactions\/%F0%9F%91%8D\/@me\?/);
+    assert.equal(calls[1].method, "DELETE");
+    assert.match(calls[1].url, /\/reactions\/pepe%3A777\/@me\?/);
+    for (const bad of ["", "../../users/@me", "a/b", "x".repeat(40), "name:notanid", "%2e%2e"])
+        assert.equal(d.run("POST", "/react", { channel: GENERAL, message: theirs, emoji: bad }).status, 400, bad);
+    assert.equal(d.run("POST", "/react", { channel: GENERAL, message: "1", emoji: "\u{1F44D}" }).status, 404);
+    assert.equal(d.env.calls.filter((c) => /\/reactions\//.test(c.url)).length, 2, "refused ones never reach Discord");
+});
+
+test("edit: only your own message, PATCH with mentions expanded, the phone sees it at once", () => {
+    const { d, theirs, mine } = withMessages([(r) => r.method === "PATCH"
+        ? [200, msg(mine, GENERAL, ME, r.body.content, { guild_id: GUILD, edited_timestamp: "2026-12-03T12:01:00+00:00" })]
+        : undefined]);
+    const r = d.run("POST", "/edit", { channel: GENERAL, message: mine, content: " fixed, @alice " });
+    assert.equal(r.status, 200);
+    const patch = d.env.calls.find((c) => c.method === "PATCH");
+    assert.match(patch.url, new RegExp("/channels/" + GENERAL + "/messages/" + mine + "$"));
+    assert.equal(patch.body.content, "fixed, <@" + ALICE + ">");
+    assert.deepEqual(patch.body.allowed_mentions, { parse: ["users"], replied_user: false });
+    assert.equal(r.data.message.edited, true);
+    assert.equal(lastEdit(d, mine).text, "fixed, @Alice");
+    const other = d.run("POST", "/edit", { channel: GENERAL, message: theirs, content: "x" });
+    assert.deepEqual([other.status, other.data.error], [403, "not_yours"]);
+    assert.equal(d.run("POST", "/edit", { channel: GENERAL, message: mine, content: "  " }).data.error, "empty_message");
+    assert.equal(d.run("POST", "/edit", { channel: GENERAL, content: "x" }).status, 400);
+    assert.equal(d.env.calls.filter((c) => c.method === "PATCH").length, 1);
+});
+
+test("delete: only your own message; gone from history and the event log; 404 counts as done", () => {
+    let status = 204;
+    const { d, theirs, mine } = withMessages([(r) => r.method === "DELETE" ? [status, status === 404 ? { message: "Unknown Message" } : ""] : undefined]);
+    assert.equal(d.run("POST", "/delete", { channel: GENERAL, message: theirs }).status, 403);
+    assert.equal(d.run("POST", "/delete", { channel: GENERAL, message: mine }).status, 200);
+    const del = d.env.calls.find((c) => c.method === "DELETE");
+    assert.match(del.url, new RegExp("/messages/" + mine + "$"));
+    assert.ok(!d.run("GET", "/messages?channel=" + GENERAL).data.messages.some((m) => m.id === mine));
+    assert.ok(channelEvents(d).some((e) => e.type === "del" && e.id === mine));
+    // already gone at Discord: still a success here
+    const again = withMessages([(r) => r.method === "DELETE" ? [404, { message: "Unknown Message" }] : undefined]);
+    assert.equal(again.d.run("POST", "/delete", { channel: GENERAL, message: again.mine }).status, 200);
+});
+
+test("send/edit turn :shortcodes: into emoji like the relay; your own messages carry editable raw", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {
+    const d = boot();
+    const samples = [":thumbs_up: hi 12:30:45 :nope:", ":red_heart: :keycap_#: :grinning_face: ::", "no colons", ":smiling_face: :family_man_woman_girl:"];
+    const py = spawnSync(PY, ["-c", "import sys,json,emoji;print(json.dumps([emoji.emojize(s) for s in json.load(sys.stdin)]))"],
+                         { input: JSON.stringify(samples), encoding: "utf8" });
+    assert.equal(py.status, 0, py.stderr);
+    assert.deepEqual(samples.map((s) => d.ctx.emojize(s)), JSON.parse(py.stdout));
+    let posted = null;
+    d.env.routes.push((r) => r.method === "POST" && /\/messages$/.test(r.url)
+        ? (posted = r.body.content, [200, msg(snow(Date.UTC(2026, 11, 3, 12), 9), GENERAL, ME, r.body.content, { guild_id: GUILD })])
+        : undefined);
+    const r = d.run("POST", "/messages", { channel: GENERAL, content: ":thumbs_up: <@" + ALICE + "> :red_heart:" });
+    assert.equal(posted, "\u{1F44D} <@" + ALICE + "> ❤️");
+    assert.equal(r.data.message.raw, ":thumbs_up: <@" + ALICE + "> :red_heart:", "edit box gets the real content");
+    const theirs = d.ctx.renderMsg(msg("5", GENERAL, ALICE, "\u{1F44D}", { guild_id: GUILD }));
+    assert.equal(theirs.raw, undefined);
+});
+
+test("an edit that doesn't carry reactions keeps them; one that does replaces them", () => {
+    const { d, theirs } = withMessages();
+    const base = msg(theirs, GENERAL, ALICE, "hello (edited)", { guild_id: GUILD, edited_timestamp: "2026-12-03T12:05:00+00:00" });
+    delete base.reactions;
+    d.dispatch("MESSAGE_UPDATE", base);
+    assert.deepEqual(lastEdit(d, theirs).reactions.map((r) => r.key), ["\u{1F44D}", "pepe:777"]);
+    d.dispatch("MESSAGE_UPDATE", Object.assign({}, base, { reactions: [] }));
+    assert.deepEqual(lastEdit(d, theirs).reactions, []);
+});

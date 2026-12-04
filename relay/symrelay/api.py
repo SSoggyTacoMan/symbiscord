@@ -178,6 +178,35 @@ async def post_message(request: web.Request) -> web.Response:
     return jresp({"message": msg})
 
 
+async def post_edit(request: web.Request) -> web.Response:
+    data = await _body(request)
+    msg = await request.app[RELAY].edit(
+        _body_int(data, "channel", required=True),
+        _body_int(data, "message", required=True),
+        str(data.get("content", "")),
+    )
+    return jresp({"message": msg})
+
+
+async def post_delete(request: web.Request) -> web.Response:
+    data = await _body(request)
+    await request.app[RELAY].delete(
+        _body_int(data, "channel", required=True), _body_int(data, "message", required=True)
+    )
+    return jresp({"ok": True})
+
+
+async def post_react(request: web.Request) -> web.Response:
+    data = await _body(request)
+    await request.app[RELAY].react(
+        _body_int(data, "channel", required=True),
+        _body_int(data, "message", required=True),
+        str(data.get("emoji", ""))[:80],
+        data.get("on") is not False,
+    )
+    return jresp({"ok": True})
+
+
 async def post_typing(request: web.Request) -> web.Response:
     data = await _body(request)
     await request.app[RELAY].typing(_body_int(data, "channel", required=True))
@@ -281,6 +310,9 @@ def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     r.add_get("/messages", get_messages)
     r.add_post("/messages", post_message)
     r.add_post("/typing", post_typing)
+    r.add_post("/edit", post_edit)
+    r.add_post("/delete", post_delete)
+    r.add_post("/react", post_react)
     r.add_post("/read", post_read)
     r.add_get("/events", events)
     r.add_get("/media", media)

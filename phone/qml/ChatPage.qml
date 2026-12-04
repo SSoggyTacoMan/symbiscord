@@ -15,6 +15,9 @@ Page {
     property string replyTo: ""
     property string replyAuthor: ""
     property string replyText: ""
+    property string editMid: ""         // your message being edited in the composer
+    property string draftBeforeEdit: "" // the draft the edit pushed aside
+    property bool editBusy: false
     property int newBelow: 0
     property bool atBottom: true
     property int menuIndex: -1
@@ -54,16 +57,39 @@ Page {
         property string when: ""
         property string link: ""
         property bool systemMsg: false
+        property bool mine: false
+        property string raw: ""
+        property string reactions: ""
         MenuLayout {
             MenuItem { text: msgMenu.when; onClicked: {} }
             MenuItem {
                 text: "Reply"
                 visible: msgMenu.sendState === "" && !msgMenu.systemMsg
                 onClicked: {
+                    if (page.editMid !== "") page.endEdit();
                     page.replyTo = msgMenu.mid;
                     page.replyAuthor = msgMenu.author;
                     page.replyText = msgMenu.body;
                     composer.forceActiveFocus();
+                }
+            }
+            MenuItem {
+                text: "React…"
+                visible: msgMenu.sendState === ""
+                onClicked: page.openReactions()
+            }
+            MenuItem {
+                text: "Edit"
+                visible: msgMenu.mine && msgMenu.sendState === "" && !msgMenu.systemMsg && msgMenu.raw !== ""
+                onClicked: page.startEdit(msgMenu.mid, msgMenu.raw)
+            }
+            MenuItem {
+                text: "Delete"
+                visible: msgMenu.mine && msgMenu.sendState === "" && !msgMenu.systemMsg
+                onClicked: {
+                    deleteDialog.cid = page.client.currentChannel;
+                    deleteDialog.mid = msgMenu.mid;
+                    deleteDialog.open();
                 }
             }
             MenuItem { text: "Copy text"; visible: msgMenu.body !== ""; onClicked: page.app.copy(msgMenu.body) }
@@ -111,11 +137,92 @@ Page {
         msgMenu.nonce = m.nonce;
         msgMenu.sendState = m.sendState;
         msgMenu.systemMsg = m.isSystem;
+        msgMenu.mine = m.mine;
+        msgMenu.raw = m.raw;
+        msgMenu.reactions = m.reactions;
         msgMenu.when = m.sendState === "" ? "Sent " + U.fullTime(m.ts) : "Not sent yet";
         var url = /https?:\/\/[^\s<>"']+/.exec(m.body);
         msgMenu.link = url ? cleanLink(url[0]) : "";
         app.tap();
         msgMenu.open();
+    }
+
+    // ---- reactions: what the message has (yours can be removed), then a quick set.
+    // Labels are :shortcodes: like everywhere else (Symbian fonts have no emoji).
+    property variant quickReactions: [
+        ["\uD83D\uDC4D", ":thumbs_up:"], ["\u2764\uFE0F", ":red_heart:"],
+        ["\uD83D\uDE02", ":face_with_tears_of_joy:"], ["\uD83D\uDE2E", ":face_with_open_mouth:"],
+        ["\uD83D\uDE22", ":crying_face:"], ["\uD83D\uDE4F", ":folded_hands:"],
+        ["\uD83D\uDD25", ":fire:"], ["\uD83C\uDF89", ":party_popper:"]
+    ]
+
+    function openReactions() {
+        reactModel.clear();
+        var have = {}, rs = [];
+        try { rs = msgMenu.reactions !== "" ? JSON.parse(msgMenu.reactions) : []; } catch (e) { rs = []; }
+        for (var i = 0; i < rs.length; i++) {
+            var r = rs[i];
+            have[r.key] = true;
+            var label = String(r.label).replace(/</g, "\u2039");   // never markup in a menu row
+            reactModel.append({ name: (r.me ? "Remove " : "") + label + " (" + (r.n | 0) + ")", key: String(r.key), on: !!r.me });
+        }
+        for (var j = 0; j < quickReactions.length; j++) {
+            var q = quickReactions[j];
+            if (!have[q[0]]) reactModel.append({ name: q[1], key: q[0], on: false });
+        }
+        reactDialog.cid = page.client.currentChannel;
+        reactDialog.mid = msgMenu.mid;
+        reactDialog.selectedIndex = -1;
+        reactDialog.open();
+    }
+
+    ListModel { id: reactModel }
+
+    SelectionDialog {
+        id: reactDialog
+        property string cid: ""
+        property string mid: ""
+        titleText: "React"
+        model: reactModel
+        onAccepted: {
+            if (selectedIndex < 0 || selectedIndex >= reactModel.count) return;
+            var r = reactModel.get(selectedIndex);
+            page.client.react(cid, mid, r.key, !r.on);
+            page.app.tap();
+        }
+    }
+
+    QueryDialog {
+        id: deleteDialog
+        property string cid: ""
+        property string mid: ""
+        titleText: "Delete message?"
+        message: "It's deleted for everyone in the channel. This can't be undone."
+        acceptButtonText: "Delete"
+        rejectButtonText: "Cancel"
+        onAccepted: {
+            if (page.editMid === mid) page.endEdit();
+            page.client.deleteMessage(cid, mid);
+        }
+    }
+
+    // ---- editing your own message in the composer
+    function startEdit(mid, raw) {
+        if (editMid === "") draftBeforeEdit = composer.text;
+        editMid = mid;
+        replyTo = "";
+        replyAuthor = "";
+        replyText = "";
+        setComposerText(raw);
+        composer.forceActiveFocus();
+        composer.cursorPosition = composer.text.length;
+    }
+
+    function endEdit() {
+        editMid = "";
+        editBusy = false;
+        setComposerText(draftBeforeEdit);
+        draftBeforeEdit = "";
     }
 
     function cleanLink(url) {
@@ -140,7 +247,7 @@ Page {
     function saveDraft() {
         // After sign-out the drafts have been wiped on purpose; don't put this one back.
         if (channelId === "" || !ownsComposer() || !client.signedIn) return;
-        client.setDraft(channelId, composer.text);
+        client.setDraft(channelId, editMid !== "" ? draftBeforeEdit : composer.text);
     }
 
     function setComposerText(t) {
@@ -156,6 +263,9 @@ Page {
         saveDraft();
         channelId = cid;
         draftConnection = client.connectionId;
+        editMid = "";
+        editBusy = false;
+        draftBeforeEdit = "";
         replyTo = "";
         replyAuthor = "";
         replyText = "";
@@ -178,6 +288,22 @@ Page {
             syncComposer();
             if (typed !== "") setComposerText(typed);
             app.toast("Check the channel, then send again.");
+            return;
+        }
+        if (editMid !== "") {
+            if (editBusy) return;          // Enter while the save is in flight
+            if (U.trim(composer.text) === "") {
+                app.toast("To remove the message, use Delete.");
+                return;
+            }
+            var mid = editMid;
+            editBusy = true;
+            client.editMessage(channelId, mid, composer.text, function (ok) {
+                if (page.editMid !== mid) return;
+                page.editBusy = false;
+                if (ok) page.endEdit();
+            });
+            app.tap();
             return;
         }
         if (client.send(composer.text, replyTo)) {
@@ -495,15 +621,16 @@ Page {
             spacing: 4
 
             Item {
-                visible: page.replyTo !== ""
+                visible: page.replyTo !== "" || page.editMid !== ""
                 width: parent.width
                 height: visible ? 30 : 0
                 Text {
                     textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left; anchors.right: cancelReply.left
-                    text: "Replying to " + page.replyAuthor
-                          + (page.replyText !== "" ? ": " + page.replyText : "")
+                    text: page.editMid !== "" ? "Editing your message"
+                          : "Replying to " + page.replyAuthor
+                            + (page.replyText !== "" ? ": " + page.replyText : "")
                     elide: Text.ElideRight
                     color: platformStyle.colorNormalMid; font.pixelSize: T.fontSmall
                 }
@@ -511,7 +638,10 @@ Page {
                     id: cancelReply
                     anchors.right: parent.right
                     width: 48; height: parent.height
-                    onClicked: { page.replyTo = ""; page.replyText = ""; }
+                    onClicked: {
+                        if (page.editMid !== "") page.endEdit();
+                        else { page.replyTo = ""; page.replyText = ""; }
+                    }
                     Text { textFormat: Text.PlainText; anchors.centerIn: parent; text: "×"; color: platformStyle.colorNormalMid; font.pixelSize: 26 }
                 }
             }
@@ -534,7 +664,7 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     height: T.touch
                     placeholderText: "Message " + (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
-                    onTextChanged: if (!page.settingText && text !== "" && page.client) page.client.composing()
+                    onTextChanged: if (!page.settingText && page.editMid === "" && text !== "" && page.client) page.client.composing()
                     Keys.onReturnPressed: page.sendNow()
                     Keys.onEnterPressed: page.sendNow()
                 }
@@ -544,8 +674,8 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 76
                     height: T.touch
-                    text: "Send"
-                    enabled: U.trim(composer.text) !== ""
+                    text: page.editMid !== "" ? "Save" : "Send"
+                    enabled: U.trim(composer.text) !== "" && !page.editBusy
                     onClicked: page.sendNow()
                 }
             }

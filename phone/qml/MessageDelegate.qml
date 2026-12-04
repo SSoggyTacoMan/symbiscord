@@ -156,6 +156,18 @@ Item {
             }
         }
 
+        // Reactions: one StyledText line built by util.js (labels escaped there); yours
+        // are in the accent colour. Long-press, React… to add or remove one.
+        Text {
+            visible: reactLine !== ""
+            width: parent.width
+            text: reactLine
+            textFormat: Text.StyledText
+            wrapMode: Text.Wrap
+            color: platformStyle.colorNormalMid
+            font.pixelSize: T.fontSmall
+        }
+
         Text {
             textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: sendState !== ""

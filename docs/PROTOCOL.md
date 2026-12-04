@@ -21,6 +21,9 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | GET | `/channels?guild=ID` | `{guild, channels:[...]}` |
 | GET | `/messages?channel=ID[&before=ID│&after=ID][&limit=1..100]` | `{channel, messages:[...oldest first], more_before?, gap?}`. With `after`, `gap:true` means the phone fell too far behind: replace the list with the returned latest page. |
 | POST | `/messages` | `{channel, content, nonce?, reply_to?}` → `{message}`. See *Sending*. |
+| POST | `/edit` | `{channel, message, content}` → `{message}`. Your own messages only (`403 not_yours`); same content rules and rate limit as sending. |
+| POST | `/delete` | `{channel, message}` → `{ok}`. Your own messages only. Already gone at Discord counts as done. |
+| POST | `/react` | `{channel, message, emoji, on?}` → `{ok}`. `emoji` is a reaction `key` (the emoji itself, or `name:id` for a custom one); `on:false` removes yours. The change arrives as an `edit` event. `400 bad_emoji` for anything else. |
 | POST | `/typing` | `{channel}`: shows "you are typing" on Discord for ~10 s |
 | POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
 | GET | `/events?since=SEQ&epoch=E[&channel=ID][&timeout=0..30]` | Long-poll, see below |
@@ -46,6 +49,8 @@ Differences:
 - `POST /login/token` `{token}`: sign in with a typed token (the fallback for a captcha or no
   second phone). `400 bad_token` if it doesn't look like one.
 - `POST /logout` also signs the token out at Discord, since it was stored on the phone.
+- `PATCH` and `DELETE` (edit, delete, remove a reaction) go through `native.httpCustom`: Qt
+  4.7's `XMLHttpRequest` only allows `GET`, `HEAD`, `POST` and `PUT`.
 - Sends and history get Discord's own `429` (with `retry_after`) as well as the local limit;
   a dead token answers `409 signed_out` and the app shows the sign-in page.
 
@@ -61,9 +66,14 @@ Differences:
   "nonce": null,
   "reply": {"id": "…", "author": "Ville", "text": "snippet"} | null,
   "attachments": [{"name": "img.jpg", "size": 12345, "image": true, "w": 800, "h": 600, "thumb": "/media?s=240&u=…"}],
-  "embeds": [{"title": "…", "text": "…", "color": "#5865f2"}]
+  "embeds": [{"title": "…", "text": "…", "color": "#5865f2"}],
+  "reactions": [{"key": "👍", "label": ":thumbs_up:", "n": 3, "me": true}],
+  "raw": ":thumbs_up: content as sent, for the edit box (your own messages only)"
 }
 ```
+
+`reactions` changes arrive as `edit` events with the whole message; an `edit` event is not by
+itself an edit (`edited` says that).
 
 `author.avatar`, `thumb` and guild `icon` are **relay-relative**: the phone prepends the relay base URL and appends `&key=…`.
 
@@ -90,7 +100,7 @@ The relay keeps a numbered log (last 2000 events). The phone holds one `/events`
 
 ## Sending
 
-- Content 1–2000 chars. `@Name` for someone who recently spoke in the channel becomes a real ping (`<@id>`). `@everyone`/`@here`/role pings are **never** sent from the phone (`allowed_mentions`).
+- Content 1–2000 chars. `:shortcode:` names as the phone shows them (`:thumbs_up:`) become the emoji, for sends and edits. `@Name` for someone who recently spoke in the channel becomes a real ping (`<@id>`). `@everyone`/`@here`/role pings are **never** sent from the phone (`allowed_mentions`).
 - **Rate limit:** token bucket (default burst 4, then 1 per 1.5 s). Over the limit → `429 {"error":"rate_limited","retry_after":1.23}` + `Retry-After` header. The phone shows an inline hint and retries itself.
 - **Idempotency:** send a client `nonce` (≤64 chars). Retrying a POST with the same nonce within 10 minutes returns the original message instead of posting twice. That makes "retry after a WLAN drop" safe. The nonce is also passed to Discord and echoed back on the gateway `msg` event, so the phone can swap its pending bubble for the real message.
 

@@ -13,7 +13,7 @@ import time
 
 from .core import BackendError, Relay
 from .highlight import HighlightInput
-from .render import Resolvers, avatar_path, to_html, to_text
+from .render import Resolvers, avatar_path, editable, reaction, to_html, to_text
 
 DISCORD_EPOCH_MS = 1420070400000
 ME_ID = 900000000000000001
@@ -121,7 +121,8 @@ class DemoBackend:
             "author": {"id": str(author_id), "name": name, "avatar": avatar_path(name), "color": color, "bot": False},
             "text": text, "html": to_html(raw, r), "ts": int((ts or time.time())), "edited": False,
             "mine": mine, "highlight": highlight, "nonce": nonce, "reply": reply,
-            "attachments": [], "embeds": [],
+            "attachments": [], "embeds": [], "reactions": [],
+            **({"raw": editable(raw)} if mine else {}),
         }
 
     def _author_for(self, cid: int, seeding: bool = False) -> int:
@@ -202,6 +203,30 @@ class DemoBackend:
 
     async def typing(self, channel_id: int) -> None:
         return None
+
+    def _find(self, channel_id: int, message_id: int) -> dict:
+        msg = next((m for m in self._history.get(channel_id, []) if m["id"] == str(message_id)), None)
+        if msg is None:
+            raise BackendError(404, "unknown_message")
+        return msg
+
+    async def edit(self, channel_id: int, message_id: int, content: str) -> dict:
+        old = self._find(channel_id, message_id)
+        new = self._make(channel_id, ME_ID, content, reply_to=int(old["reply"]["id"]) if old.get("reply") else None)
+        new.update(id=old["id"], ts=old["ts"], edited=True, reactions=old.get("reactions", []))
+        self._history[channel_id][self._history[channel_id].index(old)] = new
+        return new
+
+    async def delete(self, channel_id: int, message_id: int) -> None:
+        self._history[channel_id].remove(self._find(channel_id, message_id))
+
+    async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None:
+        self._find(channel_id, message_id)
+        assert self.relay is not None
+        # What Discord's gateway would echo back to us.
+        name, _, emoji_id = emoji.partition(":")
+        entry = reaction(name, emoji_id or None, 1, False)
+        self.relay.ingest_reaction(channel_id, message_id, entry, 1 if on else -1, True)
 
     # ---------------------------------------------------------------- fake activity
     async def _respond(self, cid: int, reply_to: int) -> None:

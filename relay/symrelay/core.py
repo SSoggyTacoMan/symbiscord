@@ -17,7 +17,7 @@ from .config import Config
 from .highlight import HighlightInput, HighlightRules, is_highlight
 from .hub import Hub
 from .ratelimit import TokenBucket
-from .render import snippet
+from .render import EMOJI_KEY_RE, apply_reaction, emojize, snippet
 from .store import Store
 
 log = logging.getLogger("symrelay")
@@ -55,6 +55,9 @@ class Backend(Protocol):
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None
     ) -> dict: ...
     async def typing(self, channel_id: int) -> None: ...
+    async def edit(self, channel_id: int, message_id: int, content: str) -> dict: ...
+    async def delete(self, channel_id: int, message_id: int) -> None: ...
+    async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None: ...
 
 
 class Relay:
@@ -133,6 +136,23 @@ class Relay:
         self.store.mark_deleted(message_id)
         self.hub.publish("del", channel=str(channel_id), id=str(message_id))
         self._publish_unread(channel_id)
+
+    def ingest_reaction(self, channel_id: int, message_id: int, entry: dict | None,
+                        delta: int, mine: bool) -> None:
+        """One user's reaction came or went. Only messages we hold are updated."""
+        msg = self.store.get(message_id)
+        if entry is None or msg is None or msg.get("channel") != str(channel_id):
+            return
+        msg["reactions"] = apply_reaction(msg.get("reactions"), entry, delta, mine)
+        self.ingest_edit(msg)
+
+    def ingest_reaction_clear(self, channel_id: int, message_id: int, key: str | None = None) -> None:
+        """All reactions (key None) or every reaction with one emoji were removed."""
+        msg = self.store.get(message_id)
+        if msg is None or msg.get("channel") != str(channel_id):
+            return
+        msg["reactions"] = [r for r in msg.get("reactions") or [] if key is not None and r["key"] != key]
+        self.ingest_edit(msg)
 
     def ingest_typing(self, channel_id: int, user_id: int, name: str) -> None:
         me = self.backend.me()
@@ -285,7 +305,7 @@ class Relay:
     async def send(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None
     ) -> dict:
-        content = (content or "").strip()
+        content = emojize((content or "").strip())
         if not content:
             raise BackendError(400, "empty_message")
         if len(content) > MAX_CONTENT:
@@ -318,6 +338,48 @@ class Relay:
             raise
         fut.set_result(msg)
         return msg
+
+    def _own_message(self, channel_id: int, message_id: int) -> dict:
+        """Edit and delete act only on the user's own messages that we have seen."""
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        msg = self.store.get(message_id)
+        if msg is None or msg.get("channel") != str(channel_id):
+            raise BackendError(404, "unknown_message")
+        if not msg.get("mine"):
+            raise BackendError(403, "not_yours", "you can only change your own messages")
+        return msg
+
+    async def edit(self, channel_id: int, message_id: int, content: str) -> dict:
+        content = emojize((content or "").strip())
+        if not content:
+            raise BackendError(400, "empty_message")
+        if len(content) > MAX_CONTENT:
+            raise BackendError(400, "too_long", "max " + str(MAX_CONTENT) + " characters")
+        self._own_message(channel_id, message_id)
+        wait = self.bucket.take()
+        if wait:
+            raise RateLimited(wait)
+        msg = await self.backend.edit(channel_id, message_id, self._expand_mentions(channel_id, content))
+        self.ingest_edit(msg)
+        return msg
+
+    async def delete(self, channel_id: int, message_id: int) -> None:
+        self._own_message(channel_id, message_id)
+        await self.backend.delete(channel_id, message_id)
+        self.ingest_delete(channel_id, message_id)
+
+    async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None:
+        if not EMOJI_KEY_RE.match(emoji or ""):
+            raise BackendError(400, "bad_emoji")
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        msg = self.store.get(message_id)
+        if msg is None or msg.get("channel") != str(channel_id):
+            raise BackendError(404, "unknown_message")
+        # The gateway echoes the change back; that event updates the message for every
+        # phone, so there is nothing to apply here.
+        await self.backend.react(channel_id, message_id, emoji, on)
 
     async def typing(self, channel_id: int) -> None:
         if self.backend.channel_info(channel_id) is None:

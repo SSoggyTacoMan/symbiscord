@@ -42,6 +42,9 @@ var FALLBACK_BUILD = 470000;
 var CAPABILITIES = 22525;
 
 var MAX_CONTENT = 2000;
+var MAX_REACTIONS = 20;        // render.MAX_REACTIONS
+// render.EMOJI_KEY_RE: name:id for a custom emoji, else the emoji itself (UTF-16 here).
+var EMOJI_KEY_RE = /^(?:[A-Za-z0-9_~]{1,32}:\d{1,20}|[#*0-9]?[^\x00-\x7f]{1,32})$/;
 var NONCE_TTL = 600000;        // ms a send nonce is remembered (core.NONCE_TTL)
 var SEND_BURST = 4;            // ratelimit.TokenBucket defaults (config.py)
 var SEND_INTERVAL = 1500;
@@ -243,6 +246,29 @@ function demojize(s) {
     }
     return out;
 }
+
+// render.emojize: :shortcode: (as demojize shows it) back to the emoji, for sending.
+// The table holds emoji without U+FE0F; add it back where Discord's clients send it:
+// after a lone BMP symbol (❤ → ❤️) and inside a keycap (#⃣ → #️⃣).
+var shortcodeMap = null;
+function emojize(s) {
+    if (s.indexOf(":") < 0) return s;
+    if (!shortcodeMap) {
+        shortcodeMap = {};
+        var t = emojiTable(), k;
+        for (k in t) if (own(t, k) && !own(shortcodeMap, t[k])) shortcodeMap[t[k]] = k;
+    }
+    return s.replace(/:[^:\s]{1,80}:/g, function (code) {
+        if (!own(shortcodeMap, code)) return code;
+        var e = shortcodeMap[code];
+        if (e.length === 2 && e.charCodeAt(1) === 0x20E3) return e.charAt(0) + "\uFE0F\u20E3";
+        if (e.length === 1 && e.charCodeAt(0) >= 0xA9) return e + "\uFE0F";
+        return e;
+    });
+}
+
+// render.editable: your own message's content for the edit box.
+function editable(raw) { return demojize(raw).replace(/\uFE0F/g, ""); }
 
 function escapeHtml(s, quote) {
     s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -954,6 +980,43 @@ function resolvers(gid, msg) {
     };
 }
 
+// render.reaction / render.apply_reaction
+function reactionEntry(name, emojiId, count, me) {
+    var key, label;
+    if (emojiId) {
+        key = (name || "_") + ":" + emojiId;
+        label = ":" + (name || "emoji") + ":";
+    } else if (name) {
+        key = name;
+        label = demojize(name).replace(/\uFE0F/g, "");
+    } else return null;
+    return { key: key, label: label, n: Math.max(0, count | 0), me: !!me };
+}
+
+function applyReaction(reactions, entry, delta, mine) {
+    var out = [], hit = null, i;
+    reactions = reactions || [];
+    for (i = 0; i < reactions.length; i++) {
+        var r = reactions[i];
+        var c = { key: r.key, label: r.label, n: r.n, me: r.me };
+        if (c.key === entry.key) hit = c;
+        out.push(c);
+    }
+    if (!hit) {
+        if (delta <= 0 || out.length >= MAX_REACTIONS) return out;
+        hit = { key: entry.key, label: entry.label, n: 0, me: false };
+        out.push(hit);
+    }
+    if (mine) {
+        if (hit.me === (delta > 0)) return out;   // already so: our own echo
+        hit.me = delta > 0;
+    }
+    hit.n = Math.max(0, hit.n + (delta > 0 ? 1 : -1));
+    var kept = [];
+    for (i = 0; i < out.length; i++) if (out[i].n > 0) kept.push(out[i]);
+    return kept;
+}
+
 function renderMsg(m) {
     var ch = channels[m.channel_id];
     var gid = m.guild_id || (ch ? ch.guild : null) || DM_GUILD;
@@ -997,6 +1060,13 @@ function renderMsg(m) {
             embeds.push({ title: toText(title || "", r), text: snippet(toText(desc, r), 280), color: col });
         }
     }
+    var reactions = [];
+    var rx = m.reactions || [];
+    for (var x = 0; x < rx.length && reactions.length < MAX_REACTIONS; x++) {
+        var re = rx[x].emoji || {};
+        var item = reactionEntry(re.name, re.id, rx[x].count || 0, rx[x].me);
+        if (item) reactions.push(item);
+    }
     var reply = null;
     var refId = m.message_reference ? m.message_reference.message_id : null;
     var ref = m.referenced_message;
@@ -1020,7 +1090,7 @@ function renderMsg(m) {
     }, me ? me.id : null) || (dm && !mine);   // a DM to you always counts
 
     var member = m.member || memberOf(gid, author.id);
-    return {
+    var out = {
         id: m.id,
         channel: m.channel_id,
         guild: gid,
@@ -1041,8 +1111,11 @@ function renderMsg(m) {
         nonce: m.nonce === undefined || m.nonce === null ? null : String(m.nonce),
         reply: reply,
         attachments: attachments,
-        embeds: embeds
+        embeds: embeds,
+        reactions: reactions
     };
+    if (mine && !sysText) out.raw = editable(raw);
+    return out;
 }
 
 // ==========================================================================
@@ -1087,6 +1160,30 @@ function ingest(msg) {
 function ingestEdit(msg) {
     if (store.get(msg.channel, msg.id)) store.put(msg);   // never adds a stray old message
     hub.publish("edit", { channel: msg.channel, message: msg });
+}
+
+// core.ingest_reaction / ingest_reaction_clear: only messages we hold are updated.
+function copyMsg(m) {
+    var c = {}, k;
+    for (k in m) if (own(m, k)) c[k] = m[k];
+    return c;
+}
+
+function ingestReaction(cid, mid, entry, delta, mine) {
+    var msg = store.get(cid, mid);
+    if (!entry || !msg) return;
+    var c = copyMsg(msg);          // published events keep the copy they were sent with
+    c.reactions = applyReaction(msg.reactions, entry, delta, mine);
+    ingestEdit(c);
+}
+
+function ingestReactionClear(cid, mid, key) {
+    var msg = store.get(cid, mid);
+    if (!msg) return;
+    var c = copyMsg(msg), keep = [], rs = msg.reactions || [];
+    for (var i = 0; i < rs.length; i++) if (key !== null && rs[i].key !== key) keep.push(rs[i]);
+    c.reactions = keep;
+    ingestEdit(c);
 }
 
 function ingestDelete(cid, id) {
@@ -1231,7 +1328,7 @@ function expandMentions(cid, content) {
 }
 
 function send(cid, content, nonce, replyTo, cb) {
-    content = String(content || "").replace(/^\s+/, "").replace(/\s+$/, "");
+    content = emojize(String(content || "").replace(/^\s+/, "").replace(/\s+$/, ""));
     if (!content) return cb(new BackendError(400, "empty_message"));
     if (content.length > MAX_CONTENT) return cb(new BackendError(400, "too_long", "max " + MAX_CONTENT + " characters"));
     if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
@@ -1448,6 +1545,66 @@ function ack(cid, mid) {
 function typing(cid, cb) {
     if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     api("POST", "/channels/" + cid + "/typing", null, function () { cb(null); });
+}
+
+// core.Relay._own_message: edit and delete act only on the user's own messages we've seen.
+function ownMessage(cid, mid) {
+    if (!channelInfo(cid)) throw new BackendError(404, "unknown_channel");
+    var msg = store.get(cid, mid);
+    if (!msg) throw new BackendError(404, "unknown_message");
+    if (!msg.mine) throw new BackendError(403, "not_yours", "you can only change your own messages");
+    return msg;
+}
+
+function messagePath(cid, mid) { return "/channels/" + cid + "/messages/" + mid; }
+
+function editMessage(cid, mid, content, cb) {
+    content = emojize(String(content || "").replace(/^\s+/, "").replace(/\s+$/, ""));
+    if (!content) return cb(new BackendError(400, "empty_message"));
+    if (content.length > MAX_CONTENT) return cb(new BackendError(400, "too_long", "max " + MAX_CONTENT + " characters"));
+    ownMessage(cid, mid);
+    var wait = bucket.take();
+    if (wait) {
+        var e = new BackendError(429, "rate_limited");
+        e.retryAfter = wait;
+        return cb(e);
+    }
+    api("PATCH", messagePath(cid, mid),
+        { content: expandMentions(cid, content), allowed_mentions: { parse: ["users"], replied_user: false } },
+        function (err, m) {
+        if (err) {
+            if (err.status === 403) err = new BackendError(403, "forbidden", "you can't edit this message");
+            return cb(err);
+        }
+        var msg = renderMsg(m);
+        ingestEdit(msg);
+        cb(null, msg);
+    });
+}
+
+function deleteMessage(cid, mid, cb) {
+    ownMessage(cid, mid);
+    api("DELETE", messagePath(cid, mid), null, function (err) {
+        if (err && err.status !== 404) {          // 404: already gone, which is what was asked
+            if (err.status === 403) err = new BackendError(403, "forbidden", "you can't delete this message");
+            return cb(err);
+        }
+        ingestDelete(cid, mid);
+        cb(null);
+    });
+}
+
+function react(cid, mid, emoji, on, cb) {
+    if (!EMOJI_KEY_RE.test(emoji)) throw new BackendError(400, "bad_emoji");
+    if (!channelInfo(cid)) throw new BackendError(404, "unknown_channel");
+    if (!store.get(cid, mid)) throw new BackendError(404, "unknown_message");
+    // The gateway's MESSAGE_REACTION_ADD/REMOVE echo updates the message.
+    api(on ? "PUT" : "DELETE",
+        messagePath(cid, mid) + "/reactions/" + encodeURIComponent(emoji) + "/@me?location=Message&type=0",
+        null, function (err) {
+        if (err && err.status === 403) err = new BackendError(403, "forbidden", "you can't react here");
+        cb(err || null);
+    });
 }
 
 // ==========================================================================
@@ -1797,10 +1954,32 @@ function dispatch(t, d) {
         break;
     case "MESSAGE_UPDATE":
         ch = channels[d.channel_id];
-        if (ch && d.author && readable(ch)) ingestEdit(renderMsg(d));
+        if (ch && d.author && readable(ch)) {
+            var upd = renderMsg(d);
+            if (d.reactions === undefined) {       // an update that doesn't carry them keeps them
+                var held = store.get(d.channel_id, d.id);
+                if (held) upd.reactions = held.reactions || [];
+            }
+            ingestEdit(upd);
+        }
         break;
     case "MESSAGE_DELETE":
         if (channels[d.channel_id]) ingestDelete(d.channel_id, d.id);
+        break;
+    case "MESSAGE_REACTION_ADD":
+    case "MESSAGE_REACTION_REMOVE":
+        if (channels[d.channel_id] && d.emoji)
+            ingestReaction(d.channel_id, d.message_id, reactionEntry(d.emoji.name, d.emoji.id, 1, false),
+                           t === "MESSAGE_REACTION_ADD" ? 1 : -1, !!(me && d.user_id === me.id));
+        break;
+    case "MESSAGE_REACTION_REMOVE_ALL":
+        if (channels[d.channel_id]) ingestReactionClear(d.channel_id, d.message_id, null);
+        break;
+    case "MESSAGE_REACTION_REMOVE_EMOJI":
+        if (channels[d.channel_id] && d.emoji) {
+            var gone = reactionEntry(d.emoji.name, d.emoji.id, 1, false);
+            if (gone) ingestReactionClear(d.channel_id, d.message_id, gone.key);
+        }
         break;
     case "MESSAGE_DELETE_BULK":
         if (channels[d.channel_id])
@@ -2189,6 +2368,29 @@ function route(method, p, body, done) {
              intParam(body.reply_to), function (err, msg) {
             if (err) return done(err);
             done(null, { message: msg });
+        });
+        return null;
+    case "POST /edit":
+        needSignIn();
+        var ec = intParam(body.channel), em = intParam(body.message);
+        if (ec === null || em === null) throw new BackendError(400, "missing_param", ec === null ? "channel" : "message");
+        editMessage(ec, em, String(body.content || ""), function (err, msg) {
+            if (err) return done(err);
+            done(null, { message: msg });
+        });
+        return null;
+    case "POST /delete":
+        needSignIn();
+        var dc = intParam(body.channel), dm = intParam(body.message);
+        if (dc === null || dm === null) throw new BackendError(400, "missing_param", dc === null ? "channel" : "message");
+        deleteMessage(dc, dm, function (err) { done(err, err ? null : { ok: true }); });
+        return null;
+    case "POST /react":
+        needSignIn();
+        var rc2 = intParam(body.channel), rm = intParam(body.message);
+        if (rc2 === null || rm === null) throw new BackendError(400, "missing_param", rc2 === null ? "channel" : "message");
+        react(rc2, rm, clip(String(body.emoji || ""), 80), body.on !== false, function (err) {
+            done(err, err ? null : { ok: true });
         });
         return null;
     case "POST /typing":

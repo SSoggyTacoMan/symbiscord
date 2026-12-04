@@ -780,12 +780,17 @@ Item {
         moreBefore = true;
     }
 
+    // An "edit" event is a new copy of the message: text, edited flag and reactions.
     function applyEdit(m) {
         var i = indexOfMid(String(m.id));
         if (i < 0) return;
-        messageModel.setProperty(i, "body", m.text || "");
-        messageModel.setProperty(i, "bodyHtml", m.html || "");
-        messageModel.setProperty(i, "edited", true);
+        var item = U.toItem(m);
+        messageModel.setProperty(i, "body", item.body);
+        messageModel.setProperty(i, "bodyHtml", item.bodyHtml);
+        messageModel.setProperty(i, "edited", item.edited);
+        messageModel.setProperty(i, "raw", item.raw);
+        messageModel.setProperty(i, "reactions", item.reactions);
+        messageModel.setProperty(i, "reactLine", item.reactLine);
     }
 
     function removeMessage(mid) {
@@ -1022,6 +1027,44 @@ Item {
                 client.setSendState(entry.nonce, "failed", "Not sent: " + why + ". Tap to retry.");
             }
         }, 20000);
+    }
+
+    // ---- your own messages and reactions. done(ok, why) runs only if nothing changed
+    // connection meanwhile; Discord's echo (an edit/del event) updates every view.
+    function messageAction(path, body, done) {
+        var conn = connectionId;
+        request("POST", path, body, function (status, d) {
+            if (conn !== client.connectionId) return;
+            if (status === 200) return done(true, d);
+            var why = status === 0 ? (direct ? "Can't reach Discord" : "Can't reach the relay")
+                    : status === 429 ? "Too fast: wait a moment"
+                    : d && d.detail ? d.detail : (d && d.error ? d.error : "error " + status);
+            done(false, why);
+        }, 20000);
+    }
+
+    function react(cid, mid, key, on) {
+        messageAction("/react", { channel: cid, message: mid, emoji: key, on: on }, function (ok, why) {
+            if (!ok) client.notice("Couldn't react: " + why + ".");
+        });
+    }
+
+    function editMessage(cid, mid, text, done) {
+        messageAction("/edit", { channel: cid, message: mid, content: text }, function (ok, d) {
+            if (ok && d && d.message) {
+                client.updateCached(cid, d.message);
+                if (cid === client.currentChannel) client.applyEdit(d.message);
+            } else if (!ok) client.notice("Not edited: " + d + ".");
+            if (done) done(ok);
+        });
+    }
+
+    function deleteMessage(cid, mid) {
+        messageAction("/delete", { channel: cid, message: mid }, function (ok, why) {
+            if (!ok) return client.notice("Not deleted: " + why + ".");
+            client.removeCached(cid, mid);
+            if (cid === client.currentChannel) client.removeMessage(mid);
+        });
     }
 
     function retry(nonce) {

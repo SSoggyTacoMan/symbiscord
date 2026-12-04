@@ -1,7 +1,11 @@
 #include "native.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QFile>
 #include <QtCore/QUrl>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
 
 #include "racrypto.h"
 
@@ -50,7 +54,7 @@ bool Native::secureRandomBytes(int n, QByteArray *out)
 // ---------------------------------------------------------------- headers / hosts
 
 Native::Native(QObject *parent)
-    : QObject(parent), m_thread(0), m_key(0)
+    : QObject(parent), m_thread(0), m_key(0), m_nam(0), m_nextHttp(0)
 {
 }
 
@@ -232,4 +236,67 @@ void Native::raForget()
     m_spki.clear();
     m_fingerprint.clear();
     setQrText(QString());
+}
+
+// ---------------------------------------------------------------- PATCH / DELETE
+
+static const qint64 HTTP_BODY_MAX = 1024 * 1024;  // Discord's answers here are small
+
+int Native::httpCustom(const QString &method, const QString &url,
+                       const QVariantMap &headers, const QString &body)
+{
+    const QUrl u(url);
+    const QByteArray verb = method.toUpper().toLatin1();
+    // Only what QML can't do itself, and only to Discord: this is not a general proxy.
+    if (!m_nam || (verb != "PATCH" && verb != "DELETE") || u.scheme() != QLatin1String("https")
+        || !isDiscordHost(u.host()) || !u.userInfo().isEmpty() || (u.port() != -1 && u.port() != 443))
+        return 0;
+    QNetworkRequest req(u);
+    for (QVariantMap::const_iterator it = headers.constBegin(); it != headers.constEnd(); ++it)
+        req.setRawHeader(it.key().toLatin1(), it.value().toString().toUtf8());
+    QBuffer *data = 0;
+    if (!body.isEmpty()) {
+        data = new QBuffer;
+        data->setData(body.toUtf8());
+        data->open(QIODevice::ReadOnly);
+    }
+    QNetworkReply *reply = m_nam->sendCustomRequest(req, verb, data);
+    if (data)
+        data->setParent(reply);  // lives exactly as long as the request
+    if (++m_nextHttp <= 0)
+        m_nextHttp = 1;
+    const int id = m_nextHttp;
+    reply->setProperty("symbiscordHttpId", id);
+    m_http.insert(id, reply);
+    connect(reply, SIGNAL(finished()), this, SLOT(httpFinished()));
+    return id;
+}
+
+void Native::httpAbort(int id)
+{
+    QPointer<QNetworkReply> reply = m_http.take(id);
+    if (reply) {
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
+    }
+}
+
+void Native::httpFinished()
+{
+    QNetworkReply *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply)
+        return;
+    const int id = reply->property("symbiscordHttpId").toInt();
+    reply->deleteLater();
+    if (!m_http.contains(id))
+        return;  // aborted
+    m_http.remove(id);
+    const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    const int status = code.isValid() ? code.toInt() : 0;
+    const QByteArray raw = reply->read(HTTP_BODY_MAX);
+    const QByteArray after = reply->rawHeader("Retry-After");
+    const QString text = QString::fromUtf8(raw.constData(), raw.size());
+    const QString retry = QString::fromLatin1(after.constData(), after.size());
+    emit httpDone(id, status, text, retry);
 }
