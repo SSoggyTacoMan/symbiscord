@@ -1154,7 +1154,8 @@ function channelList(gid) {
 function bootstrapData() {
     var gs = guildList();
     for (var i = 0; i < gs.length; i++) gs[i].channels = channelList(gs[i].id);
-    return { epoch: hub.epoch, seq: hub.seq, ready: ready, signed_in: !!token, me: meInfo(), guilds: gs };
+    return { epoch: hub.epoch, seq: hub.seq, ready: ready, stopped: gw.halted, signed_in: !!token,
+             me: meInfo(), guilds: gs };
 }
 
 // /messages: the relay's synced / floor / gap logic. cb(err, result)
@@ -1468,7 +1469,10 @@ var gw = {
 function gwConnect() {
     if (!token || gw.state !== "idle") return;
     E.clearTimeout(gw.reconnectTimer);
-    gw.halted = "";            // every explicit connect is a fresh try
+    if (gw.halted) {           // every explicit connect is a fresh try
+        gw.halted = "";
+        hub.publish("status", { ready: false });   // clears "stopped" on the phone
+    }
     if (!superProps && !applyIdentity()) {
         gw.reconnectTimer = E.setTimeout(gwConnect, 1000);
         return;
@@ -1597,6 +1601,7 @@ function gwClosed(code, reason) {
         // which Discord caps per day. Wait for the app to ask again (/bootstrap).
         gw.halted = "message too big (" + reason + ")";
         E.log("direct: gateway closed (1009 " + reason + "), not retrying on a timer");
+        hub.publish("status", { ready: false, stopped: gw.halted });
         return;
     }
     var delay;
@@ -1614,8 +1619,11 @@ function gwStop() {
     E.clearTimeout(gw.reconnectTimer);
     E.clearTimeout(gw.closeWatch);
     stopBeat();
-    if (gw.state !== "idle") E.gw.close(1000);
+    // Idle first: a socket that reports "closed" synchronously must not look like a
+    // dropped connection to gwClosed (which would schedule a reconnect).
+    var open = gw.state !== "idle";
     gw.state = "idle";
+    if (open) E.gw.close(1000);
     gw.sessionId = null;
     gw.seq = null;
     gw.resumeUrl = null;
@@ -2125,7 +2133,7 @@ function route(method, p, body, done) {
     switch (key) {
     case "GET /health":
         done(null, { ok: true, app: "symrelay", version: VERSION, auth_required: false, authed: true,
-                     ready: ready, me: meInfo(), epoch: hub.epoch, seq: hub.seq, direct: true });
+                     ready: ready, stopped: gw.halted, me: meInfo(), epoch: hub.epoch, seq: hub.seq, direct: true });
         return null;
     case "GET /bootstrap":
         // After a 1009 the gateway waits for the app: launch or resync tries once more.

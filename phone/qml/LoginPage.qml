@@ -23,9 +23,18 @@ Page {
     property int expiresIn: 0
     property int autoRenewals: 0         // renew expired codes on our own a few times, then ask
     property bool signingIn: false       // token sign-in request in flight
+    property bool tokenPending: false    // a typed token was accepted; Discord may still refuse it
     property bool gone: false
 
     Component.onDestruction: page.gone = true
+
+    // A sign-in that ends without an account (Discord refused the token) asks for the
+    // login page again. We may still be on it with the poll stopped at "done": pick the
+    // status back up so the reason shows.
+    Connections {
+        target: page.client
+        onSignInNeeded: if (page.qrState === "done") page.poll()
+    }
 
     tools: ToolBarLayout {
         ToolButton { iconSource: "toolbar-back"; onClicked: Qt.quit() }
@@ -55,6 +64,12 @@ Page {
         scannedBy = q.user || "";
         error = q.error || "";
         expiresIn = q.expires_in || 0;
+        if (page.tokenPending && qrState === "failed") {
+            page.tokenPending = false;
+            page.showToken = true;         // the form the user was using, with the reason
+            page.tokenError = error !== "" ? error : "Discord refused that token.";
+            return;
+        }
         if (qrState === "idle" && !page.showToken) renew();
         else if (qrState === "expired" && autoRenewals < 4 && !page.showToken && status === PageStatus.Active) {
             autoRenewals++;
@@ -64,6 +79,7 @@ Page {
 
     function renew() {
         showToken = false;                 // a fresh QR is now the active sign-in method
+        tokenPending = false;
         qrState = "starting";
         client.startQr(apply);
     }
@@ -73,7 +89,9 @@ Page {
             if (st !== 200) {
                 if (page.showToken) return;   // the token form reports its own failure
                 page.qrState = "failed";
-                page.error = st === 0
+                page.error = page.client.directBroken
+                    ? "Direct mode didn't start: this build's in-app relay failed to load. Use relay mode in Connection settings."
+                    : st === 0
                     ? (page.client.direct ? "Can't reach Discord." : "Can't reach the relay.")
                     : st === 401 ? "The relay rejected the key." : "The relay answered with an error (" + st + ").";
                 return;
@@ -217,6 +235,7 @@ Page {
                             page.signingIn = false;
                             if (ok) {
                                 tokenField.text = "";
+                                page.tokenPending = true;
                                 page.qrState = "done";
                                 page.client.start();
                             } else {

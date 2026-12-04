@@ -664,9 +664,13 @@ test("1009 (message too big): no timer retries, the next /bootstrap tries once",
     ctx.gwClosed(1009, "message too big to deliver");   // the READY did not fit
     env.advance(10 * 60 * 1000);
     assert.equal(env.gwOpened.length, 1, "a too-big READY must not loop IDENTIFY on a timer");
+    assert.match(d.run("GET", "/health").data.stopped, /too big/, "the phone can say why it stopped");
+    const halted = d.run("GET", "/events?since=0&epoch=" + d.run("GET", "/health").data.epoch + "&timeout=0");
+    assert.ok(halted.data.events.some((e) => e.type === "status" && /too big/.test(e.stopped || "")));
     d.req("GET", "/bootstrap", null, 20000);
     env.advance(10);
     assert.equal(env.gwOpened.length, 2, "the app asking again reconnects");
+    assert.equal(d.run("GET", "/health").data.stopped, "", "a fresh try clears the stopped state");
     ctx.gwOpened();
     d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
     ctx.gwClosed(-1, "network");                        // ordinary drops still back off and retry
@@ -795,6 +799,33 @@ test("token sign-in validates the token", () => {
     assert.equal(ok.status, 200);
     assert.equal(d.env.kv.token, TOKEN);
     assert.equal(d.env.gwOpened.length, 1);
+});
+
+test("a typed token Discord refuses: /bootstrap and /login say why", () => {
+    const d = boot({ signedIn: false });
+    assert.equal(d.run("POST", "/login/token", { token: TOKEN }).status, 200);
+    const boot1 = d.req("GET", "/bootstrap", null, 20000);   // the phone waits for READY
+    d.env.advance(10);
+    d.ctx.gwOpened();
+    d.gwFrame({ op: 10, d: { heartbeat_interval: 41250 } });
+    d.ctx.gwClosed(4004, "Authentication failed");
+    d.env.advance(10);
+    assert.equal(boot1.done, true, "the waiting bootstrap answers at once");
+    assert.equal(boot1.data.signed_in, false);
+    const login = d.run("GET", "/login").data;
+    assert.equal(login.signed_in, false);
+    assert.equal(login.qr.state, "failed");
+    assert.match(login.qr.error, /rejected the token/);
+    assert.equal(d.env.kv.token, undefined, "the refused token is not kept");
+});
+
+test("stopping the gateway when its socket reports closed at once schedules no reconnect", () => {
+    const d = boot();
+    const { env, ctx } = d;
+    env.gw.close = (code) => { env.gwClosedWith.push(code); ctx.gwClosed(code, ""); };
+    ctx.gwStop();
+    env.advance(10 * 60 * 1000);
+    assert.equal(env.gwOpened.length, 1, "a deliberate stop must not reconnect");
 });
 
 test("logout: needs confirm, revokes the token at Discord, forgets everything", () => {

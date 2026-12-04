@@ -24,6 +24,7 @@ Item {
     property string connDetail: ""
     property bool everOnline: false
     property bool ready: true             // relay <-> Discord gateway up
+    property string stopped: ""           // direct mode: why the gateway stopped retrying
     property string epoch: ""
     property int seq: 0
     property bool bootstrapped: false
@@ -62,7 +63,15 @@ Item {
     signal signInNeeded()
 
     // Direct mode's in-app relay. Loaded only in direct mode (its emoji table is big).
-    Loader { id: directLoader; source: client.direct ? "DirectBackend.qml" : "" }
+    Loader {
+        id: directLoader
+        source: client.direct ? "DirectBackend.qml" : ""
+        onStatusChanged: if (status === Loader.Error)
+            console.log("direct: DirectBackend.qml failed to load; direct mode can't work in this build");
+    }
+    // The in-app relay didn't load (a QML/JS error this phone's engine rejects). Pages
+    // say so instead of "Can't reach Discord", which would send the user to their WLAN.
+    property bool directBroken: direct && directLoader.status === Loader.Error
 
     ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread
     ListModel { id: channelModel }    // cid, name, category, topic, unread, mentions, hasUnread
@@ -156,6 +165,7 @@ Item {
         seq = 0;
         bootstrapped = false;
         everOnline = false;
+        stopped = "";
         signedIn = true;
         connState = "idle";
         connDetail = "";
@@ -190,6 +200,10 @@ Item {
     function request(method, path, body, cb, timeoutMs, baseOverride, keyOverride) {
         if (direct && !baseOverride) {
             if (directLoader.item) return directLoader.item.request(method, path, body, cb, timeoutMs);
+            if (directLoader.status === Loader.Error) {
+                cb(0, null);    // directBroken tells the pages why
+                return null;
+            }
             // First direct-mode launch: the backend's Loader is still loading. Give it
             // a moment instead of reporting a false connection failure.
             var waiter = timerComponent.createObject(client, { interval: 100 });
@@ -298,6 +312,7 @@ Item {
                 reconnectTimer.stop();
                 backoffStep = 0;
                 ready = false;
+                stopped = "";
                 everOnline = false;
                 signedIn = false;
                 S.outbox = [];
@@ -346,6 +361,7 @@ Item {
         epoch = d.epoch;
         seq = d.seq;
         ready = d.ready;
+        stopped = d.stopped || "";
         meName = d.me ? d.me.name : "";
         signedIn = d.signed_in !== false;
         if (!signedIn) {
@@ -578,6 +594,7 @@ Item {
                 applyUnread(e);
             } else if (e.type === "status") {
                 ready = e.ready;
+                stopped = e.stopped || "";
             } else if (e.type === "tree") {
                 bootstrap(null);
             }

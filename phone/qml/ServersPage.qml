@@ -100,6 +100,7 @@ Page {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             text: page.client && page.client.connState === "auth" ? "The relay rejected the key"
+                : page.client && page.client.directBroken ? "Direct mode didn't start"
                 : page.client && page.client.direct ? "Can't reach Discord" : "Can't reach the relay"
             color: platformStyle.colorNormalLight
             font.pixelSize: T.fontLarge
@@ -112,6 +113,7 @@ Page {
             wrapMode: Text.Wrap
             text: page.client ? (page.client.connState === "auth"
                     ? "Check RELAY_KEY in the relay's .env."
+                    : page.client.directBroken ? "This build's in-app relay failed to load. Use relay mode in Connection settings."
                     : page.client.direct ? "Check the connection. Retrying automatically."
                     : page.client.relayUrl + "\nIs the relay running? Retrying automatically.") : ""
             color: platformStyle.colorNormalMid
