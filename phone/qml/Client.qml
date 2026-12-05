@@ -1301,9 +1301,13 @@ Item {
                 return;
             }
             pinModel.clear();
+            var lastDay = "";
             for (var i = 0; i < d.messages.length; i++) {
                 var it = U.toItem(d.messages[i]);
-                it.day = U.dayLabel(it.ts);       // pins span months: date over each one
+                // Pins span months: a date heading wherever the day changes.
+                var day = U.dayLabel(it.ts);
+                it.day = day !== lastDay ? day : "";
+                lastDay = day;
                 pinModel.append(it);
             }
         }, 20000);
