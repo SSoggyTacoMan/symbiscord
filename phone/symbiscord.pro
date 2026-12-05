@@ -10,6 +10,21 @@ CONFIG += qt-components
 
 SOURCES += main.cpp
 HEADERS += pinning.h
+
+# Direct mode (docs/DIRECT-MODE.md): WebSocket gateway client, image provider, QR sign-in.
+SOURCES += native/directsocket.cpp native/native.cpp native/imageprovider.cpp native/photos.cpp
+HEADERS += native/directsocket.h native/native.h native/imageprovider.h native/photos.h
+SOURCES += native/wire.c native/racrypto.c 3rdparty/qrcodegen/qrcodegen.c
+HEADERS += native/wire.h native/racrypto.h 3rdparty/qrcodegen/qrcodegen.h
+INCLUDEPATH += native 3rdparty/qrcodegen 3rdparty/mbedtls/include 3rdparty/mbedtls/library
+# mbedTLS subset for RSA-OAEP/SHA-256 (config: native/mbedtls_symbiscord_config.h)
+SOURCES += 3rdparty/mbedtls/library/aes.c 3rdparty/mbedtls/library/asn1parse.c \
+           3rdparty/mbedtls/library/asn1write.c 3rdparty/mbedtls/library/bignum.c \
+           3rdparty/mbedtls/library/bignum_core.c 3rdparty/mbedtls/library/constant_time.c \
+           3rdparty/mbedtls/library/ctr_drbg.c 3rdparty/mbedtls/library/md.c \
+           3rdparty/mbedtls/library/oid.c 3rdparty/mbedtls/library/platform_util.c \
+           3rdparty/mbedtls/library/rsa.c 3rdparty/mbedtls/library/rsa_alt_helpers.c \
+           3rdparty/mbedtls/library/sha256.c
 RESOURCES += symbiscord.qrc
 OTHER_FILES += qml/*.qml qml/js/*.js
 
@@ -25,6 +40,11 @@ symbian {
     TARGET.EPOCSTACKSIZE = 0x14000
 
     LIBS += -lavkon -leikcore -lcone
+    # libz: zlib-stream gateway compression. random: TRandom::SecureRandomL.
+    LIBS += -llibz -lrandom
+    # mbedTLS and the QR encoder are C99 (stdbool, declarations in for loops).
+    # GCCE passes OPTION flags to C++ too; g++ only warns about -std=gnu99 there.
+    MMP_RULES += "OPTION GCCE -std=gnu99"
 
     ICON = symbiscord.svg
 

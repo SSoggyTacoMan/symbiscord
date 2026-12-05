@@ -1,0 +1,141 @@
+// `native`: the C++ helpers QML can't do itself. Exposed as a context property.
+//
+//  - Browser-style headers for Discord (QML's XMLHttpRequest may not set User-Agent,
+//    Referer, Origin or Sec-*): the network manager adds them to discord.com requests.
+//  - Which host the relay's trust-on-first-use certificate pin applies to (only that one).
+//  - Direct mode's QR sign-in crypto (RSA-2048 keygen on a worker thread, OAEP decrypt).
+//  - Secure random bytes from the OS.
+//  - HTTP verbs QML's XMLHttpRequest refuses in Qt 4.7 (PATCH, DELETE), for discord.com.
+//  - Photos: list the phone's pictures, and upload one shrunk to a small JPEG as
+//    multipart/form-data (XHR can't send binary), to Discord or to the relay.
+
+#ifndef SYMBISCORD_NATIVE_H
+#define SYMBISCORD_NATIVE_H
+
+#include <QtCore/QByteArray>
+#include <QtCore/QHash>
+#include <QtCore/QList>
+#include <QtCore/QMutex>
+#include <QtCore/QObject>
+#include <QtCore/QPair>
+#include <QtCore/QPointer>
+#include <QtCore/QSet>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QThread>
+#include <QtCore/QVariant>
+
+struct ra_key;
+class QNetworkAccessManager;
+class QUrl;
+class QNetworkReply;
+class GalleryThread;
+class PhotoPrepThread;
+
+class KeygenThread : public QThread
+{
+    Q_OBJECT
+public:
+    explicit KeygenThread(QObject *parent = 0) : QThread(parent), key(0) {}
+    ra_key *key;
+protected:
+    void run();
+};
+
+class Native : public QObject
+{
+    Q_OBJECT
+public:
+    explicit Native(QObject *parent = 0);
+    ~Native();
+
+    // ---- used from C++ (network manager, sockets, image provider) ----
+    static bool secureRandomBytes(int n, QByteArray *out);  // false: no entropy, never guesses
+    static QByteArray userAgent();
+    static QList<QPair<QByteArray, QByteArray> > discordHeaders();
+    static bool isDiscordHost(const QString &host);
+    static bool isDiscordCdn(const QString &host);
+    static bool isRelayHost(const QString &host, int port);
+    static QString qrText();
+
+    // ---- QML ----
+    // headers: {"User-Agent": ..., "Referer": ..., ...}. Applied to discord.com requests.
+    Q_INVOKABLE void setDiscordHeaders(const QVariantMap &headers);
+    // The relay's https URL; its certificate may be pinned on first use. "" = none.
+    Q_INVOKABLE void setRelayUrl(const QString &url);
+    Q_INVOKABLE void setRelayUploadTarget(const QString &url, const QString &key);
+    Q_INVOKABLE QString randomHex(int bytes);
+
+    // QR sign-in. raPrepare() generates a key on a worker thread (tens of seconds on an
+    // N8) and emits raReady; the key is kept and reused until raForget().
+    Q_INVOKABLE void raPrepare();
+    Q_INVOKABLE bool raHasKey() const { return m_key != 0; }
+    Q_INVOKABLE QString raPublicKey() const { return m_spki; }       // base64 DER SPKI
+    Q_INVOKABLE QString raFingerprint() const { return m_fingerprint; } // base64url sha256
+    Q_INVOKABLE QString raDecryptBase64Url(const QString &b64);    // "" on failure
+    Q_INVOKABLE QString raDecryptText(const QString &b64);         // "" on failure
+    Q_INVOKABLE void raForget();
+    Q_INVOKABLE void setQrText(const QString &text);               // drawn by image://symbiscord/qr/...
+
+    // PATCH/DELETE to https://discord.com through the app's network manager (so the
+    // browser headers apply). Returns an id for httpDone/httpAbort; 0 = refused.
+    void setNetworkAccessManager(QNetworkAccessManager *nam) { m_nam = nam; }
+    Q_INVOKABLE int httpCustom(const QString &method, const QString &url,
+                               const QVariantMap &headers, const QString &body);
+    Q_INVOKABLE void httpAbort(int id);
+
+    // Newest pictures first (paths), at most `max`; answered by galleryReady.
+    Q_INVOKABLE void galleryScan(int max);
+    // POST `fields` + the picture at `path` (shrunk, re-encoded, as `fileField`
+    // "photo.jpg") as multipart/form-data. Only to Discord's create-message endpoint
+    // or the relay's /upload. Returns an id for httpDone / uploadProgress / httpAbort;
+    // 0 = refused. A picture that can't be read ends with httpDone status 0 and a
+    // {"error":"bad_photo","detail":...} body.
+    Q_INVOKABLE int uploadPhoto(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                                const QString &fileField, const QString &path);
+
+signals:
+    void raReady();
+    void raFailed(const QString &reason);
+    void httpDone(int id, int status, const QString &body, const QString &retryAfter);
+    void galleryReady(const QStringList &paths);
+    void uploadProgress(int id, int sent, int total);
+
+private slots:
+    void keygenDone();
+    void httpFinished();
+    void galleryDone();
+    void photoPrepared();
+    void uploadProgressed(qint64 sent, qint64 total);
+
+private:
+    QByteArray decrypt(const QString &b64, bool *ok);
+
+    KeygenThread *m_thread;
+    ra_key *m_key;
+    QString m_spki;
+    QString m_fingerprint;
+    QNetworkAccessManager *m_nam;
+    int m_nextHttp;
+    QHash<int, QPointer<QNetworkReply> > m_http;
+
+    struct Upload {
+        Upload() : thread(0), aborted(false) {}
+        QString url;
+        QVariantMap headers;
+        QVariantMap fields;
+        QString fileField;
+        PhotoPrepThread *thread;
+        bool aborted;                   // cancelled; the thread is still running
+    };
+    QHash<int, Upload> m_uploads;       // photos being prepared (not yet sent)
+    GalleryThread *m_gallery;
+    int nextId();
+    QString m_relayUploadUrl;
+    QString m_relayUploadKey;
+    QSet<int> m_relayUploads;           // preparing or posting
+    static bool directUpload(const QUrl &url);
+    bool uploadAllowed(const QString &url, const QVariantMap &headers) const;
+};
+
+#endif

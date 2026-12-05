@@ -3,7 +3,9 @@
         <file>qml/main.qml</file>
         <file>qml/Client.qml</file>
         <file>qml/SetupPage.qml</file>
-        <file>qml/ServersPage.qml</file>
+        <file>qml/HomePage.qml</file>
+        <file>qml/PinsPage.qml</file>
+        <file>qml/PhotoPickerPage.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/MessageDelegate.qml</file>
@@ -14,9 +16,13 @@
         <file>qml/Skeleton.qml</file>
         <file>qml/Haptics.qml</file>
         <file>qml/Sound.qml</file>
+        <file>qml/DirectBackend.qml</file>
         <file>qml/js/theme.js</file>
         <file>qml/js/util.js</file>
         <file>qml/js/state.js</file>
+        <file>qml/js/direct.js</file>
+        <file>qml/js/emoji.js</file>
+        <file>qml/js/pending.js</file>
         <file>qml/sounds/ping.wav</file>
     </qresource>
 </RCC>

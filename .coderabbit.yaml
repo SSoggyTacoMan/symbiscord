@@ -1,0 +1,8 @@
+# CodeRabbit review settings.
+#
+# phone/3rdparty holds vendored upstream libraries (mbedtls, qrcodegen), kept
+# as released (see phone/3rdparty/README.md). Review our own code only; this
+# also keeps PRs that touch the vendored tree under the review file limit.
+reviews:
+  path_filters:
+    - "!phone/3rdparty/**"

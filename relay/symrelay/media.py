@@ -73,6 +73,45 @@ def shrink(data: bytes, size: int, circle: bool) -> bytes:
     return buf.getvalue()
 
 
+PHOTO_MAX_PIXELS = 40_000_000   # a 12 MP phone photo is far below; refuses decompression bombs
+PHOTO_MAX_SIDE = 2560
+
+
+def clean_photo(data: bytes) -> bytes:
+    """A picture sent from the phone -> a JPEG safe to post: a real JPEG/PNG, no bigger
+    than PHOTO_MAX_SIDE, with no EXIF (a phone photo's location must not leak). The
+    app already sends a small clean JPEG; that passes through unchanged.
+    Raises ValueError for anything that isn't such a picture."""
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            fmt = im.format
+            w, h = im.size
+            if fmt not in ("JPEG", "PNG"):
+                raise ValueError("not a JPEG or PNG picture")
+            if w < 1 or h < 1 or w * h > PHOTO_MAX_PIXELS:
+                raise ValueError("picture too large")
+            clean = fmt == "JPEG" and max(w, h) <= PHOTO_MAX_SIDE and not im.info.get("exif") \
+                and "icc_profile" not in im.info and not im.info.get("comment") \
+                and not any(marker == "APP1" and payload.startswith((
+                    b"http://ns.adobe.com/xap/1.0/\0", b"http://ns.adobe.com/xmp/extension/\0"
+                )) for marker, payload in getattr(im, "applist", ()))
+            if clean:
+                im.load()  # proves the data decodes
+                return data
+            im = ImageOps.exif_transpose(im)
+            rgba = im.convert("RGBA")
+    except ValueError:
+        raise
+    except Exception as e:  # PIL raises many kinds for bad data
+        raise ValueError("couldn't read the picture") from e
+    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+    flat.paste(rgba, (0, 0), rgba)
+    flat.thumbnail((PHOTO_MAX_SIDE, PHOTO_MAX_SIDE), Image.LANCZOS)
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
 def letter_avatar(name: str, size: int) -> bytes:
     name = name.strip() or "?"
     color = PALETTE[int(hashlib.md5(name.encode()).hexdigest(), 16) % len(PALETTE)]

@@ -11,9 +11,9 @@ import itertools
 import random
 import time
 
-from .core import BackendError, Relay
+from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
-from .render import Resolvers, avatar_path, to_html, to_text
+from .render import Resolvers, apply_reaction, avatar_path, editable, reaction, to_html, to_text
 
 DISCORD_EPOCH_MS = 1420070400000
 ME_ID = 900000000000000001
@@ -82,12 +82,16 @@ class DemoBackend:
         self._task: asyncio.Task | None = None
         self._channels = {
             cid: {"id": str(cid), "name": name, "category": cat, "position": i, "topic": "",
-                  "guild": str(gid), "last_message_id": None, "kind": "dm" if gid == DM_GUILD else "text"}
+                  "guild": str(gid), "last_message_id": None, "kind": "dm" if gid == DM_GUILD else "text",
+                  **({"icon": avatar_path(name, 40)} if gid == DM_GUILD else {})}
             for gid, _, chans in GUILDS
             for i, (cid, name, cat) in enumerate(chans)
         }
         self._history: dict[int, list[dict]] = {cid: [] for cid in self._channels}
+        self._status = "online"
         self._seed_history()
+        general = self._history[930000000000000001]
+        self._pinned = {930000000000000001: [general[0]["id"], general[3]["id"]]}
 
     # ---------------------------------------------------------------- rendering
     def _resolvers(self) -> Resolvers:
@@ -121,7 +125,8 @@ class DemoBackend:
             "author": {"id": str(author_id), "name": name, "avatar": avatar_path(name), "color": color, "bot": False},
             "text": text, "html": to_html(raw, r), "ts": int((ts or time.time())), "edited": False,
             "mine": mine, "highlight": highlight, "nonce": nonce, "reply": reply,
-            "attachments": [], "embeds": [],
+            "attachments": [], "embeds": [], "reactions": [],
+            **({"raw": editable(raw)} if mine else {}),
         }
 
     def _author_for(self, cid: int, seeding: bool = False) -> int:
@@ -158,7 +163,7 @@ class DemoBackend:
             self._task.cancel()
 
     def me(self) -> dict:
-        return {"id": str(ME_ID), "name": "You (demo)", "avatar": avatar_path("Y")}
+        return {"id": str(ME_ID), "name": "You (demo)", "avatar": avatar_path("Y"), "status": self._status}
 
     def guilds(self) -> list[dict]:
         return [{"id": str(gid), "name": name, "icon": avatar_path("@" if gid == DM_GUILD else name, 48)}
@@ -200,8 +205,62 @@ class DemoBackend:
             asyncio.create_task(self._respond(channel_id, int(msg["id"])))
         return msg
 
+    async def send_photo(self, channel_id: int, content: str, nonce: str | None, reply_to: int | None,
+                         data: bytes, filename: str) -> dict:
+        await asyncio.sleep(0.15)
+        self.last_photo = data
+        msg = self._make(channel_id, ME_ID, content, nonce=nonce, reply_to=reply_to)
+        msg["attachments"] = [{"name": filename, "size": len(data), "image": True, "w": None, "h": None,
+                               "thumb": None}]
+        self._post(channel_id, msg)
+        return msg
+
     async def typing(self, channel_id: int) -> None:
         return None
+
+    def _find(self, channel_id: int, message_id: int) -> dict:
+        msg = next((m for m in self._history.get(channel_id, []) if m["id"] == str(message_id)), None)
+        if msg is None:
+            raise BackendError(404, "unknown_message")
+        return msg
+
+    async def edit(self, channel_id: int, message_id: int, content: str) -> dict:
+        old = self._find(channel_id, message_id)
+        new = self._make(channel_id, ME_ID, content, reply_to=int(old["reply"]["id"]) if old.get("reply") else None)
+        new.update(id=old["id"], ts=old["ts"], edited=True, reactions=old.get("reactions", []),
+                   attachments=old.get("attachments", []))
+        self._history[channel_id][self._history[channel_id].index(old)] = new
+        return new
+
+    async def delete(self, channel_id: int, message_id: int) -> None:
+        self._history[channel_id].remove(self._find(channel_id, message_id))
+
+    async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None:
+        msg = self._find(channel_id, message_id)
+        assert self.relay is not None
+        # What Discord's gateway would echo back to us.
+        name, _, emoji_id = emoji.partition(":")
+        entry = reaction(name, emoji_id or None, 1, False)
+        if entry is not None:
+            delta = 1 if on else -1
+            reactions = apply_reaction(msg.get("reactions"), entry, delta, True)
+            history = self._history[channel_id]
+            history[history.index(msg)] = dict(msg, reactions=reactions)
+            self.relay.ingest_reaction(channel_id, message_id, entry, delta, True)
+
+    async def set_status(self, status: str) -> None:
+        self._status = status
+
+    async def mentions(self, before: int | None, limit: int) -> MentionsPage:
+        found = [m for msgs in self._history.values() for m in msgs
+                 if m["highlight"] and not m["mine"] and (before is None or int(m["id"]) < before)]
+        found.sort(key=lambda m: int(m["id"]), reverse=True)
+        page = found[:limit]
+        return MentionsPage(page, len(page), page[-1]["id"] if page else "")
+
+    async def pins(self, channel_id: int) -> list[dict]:
+        ids = self._pinned.get(channel_id, [])
+        return [m for m in reversed(self._history.get(channel_id, [])) if m["id"] in ids]
 
     # ---------------------------------------------------------------- fake activity
     async def _respond(self, cid: int, reply_to: int) -> None:

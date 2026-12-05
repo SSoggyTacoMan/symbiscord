@@ -46,6 +46,12 @@ function humanSize(bytes) {
     return (Math.round(bytes / 104857.6) / 10) + " MB";
 }
 
+// "E:/Images/a.jpg" (or a Unix path) -> a file: URL for Image.source.
+function fileUrl(path) {
+    path = String(path).replace(/\\/g, "/").replace(/^\/+/, "");
+    return "file:///" + encodeURIComponent(path).replace(/%2F/gi, "/").replace(/%3A/gi, ":");
+}
+
 function nonce() {
     return "p" + new Date().getTime() + "" + Math.floor(Math.random() * 1000000);
 }
@@ -84,6 +90,7 @@ function toItem(m) {
         avatar: m.author.avatar || "",
         bot: !!m.author.bot,
         body: m.text || "",
+        raw: m.raw || "",                       // your own messages: the content to edit
         bodyHtml: m.html || "",
         ts: m.ts || 0,
         edited: !!m.edited,
@@ -99,11 +106,28 @@ function toItem(m) {
         embedTitle: emb && emb.title ? emb.title : "",
         embedText: emb && emb.text ? emb.text : "",
         embedColor: emb && emb.color ? emb.color : "",
+        // ListModel roles must be flat: the list as JSON (for the React menu) and one
+        // StyledText line for the bubble, yours in the accent colour.
+        reactions: m.reactions && m.reactions.length ? JSON.stringify(m.reactions) : "",
+        reactLine: reactLine(m.reactions),
         grouped: false,
         day: "",
         sendState: "",      // "", "sending", "queued", "waiting", "failed"
         sendNote: ""
     };
+}
+
+var REACT_MINE = "#949cf7";
+
+function reactLine(rs) {
+    if (!rs || !rs.length) return "";
+    var parts = [];
+    for (var i = 0; i < rs.length; i++) {
+        var r = rs[i];
+        var chip = escapeHtml(String(r.label)) + "\u00a0" + (r.n | 0);
+        parts.push(r.me ? '<font color="' + REACT_MINE + '"><b>' + chip + "</b></font>" : chip);
+    }
+    return parts.join("\u2003");    // em space between chips
 }
 
 // Escape user text for an optimistic (not yet echoed) StyledText bubble.

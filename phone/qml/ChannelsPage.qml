@@ -19,7 +19,8 @@ Page {
         id: menu
         content: MenuLayout {
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
-            MenuItem { text: "Relay settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
+            MenuItem { text: "Sign out of Discord"; onClicked: page.app.confirmSignOut() }
         }
     }
 
@@ -76,6 +77,7 @@ Page {
                 anchors.right: badge.left; anchors.rightMargin: platformStyle.paddingMedium
                 anchors.verticalCenter: parent.verticalCenter
                 text: name
+                elide: Text.ElideRight
                 // No `mode` passed: ListItemText would overwrite this binding on press.
                 color: item.mode === "pressed" ? platformStyle.colorPressed
                      : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
@@ -94,6 +96,14 @@ Page {
     SectionScroller { listView: list }
 
     ScrollDecorator { flickableItem: list }
+
+    Skeleton {
+        x: platformStyle.paddingLarge; y: header.height + 18
+        width: parent.width - 2 * platformStyle.paddingLarge
+        avatars: false
+        visible: page.client && !page.client.bootstrapped
+                 && page.client.connState !== "offline" && page.client.connState !== "auth"
+    }
 
     Text {
         textFormat: Text.PlainText  // remote strings: never auto-detect rich text

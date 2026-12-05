@@ -21,6 +21,7 @@ var barMention = "#f0b232";
 var green      = "#23a55a";
 var orange     = "#f0b232";
 var red        = "#f23f43";   // mention count badge, errors
+var offline    = "#80848e";   // invisible / offline status
 var link       = "#00a8fc";
 
 // nHD (360x640) sizes for the custom-drawn chat. Touch targets never below 48 px.
@@ -31,3 +32,11 @@ var fontTiny   = 15;
 var touch      = 56;
 var pad        = 10;
 var avatar     = 40;
+
+// Your status (Client.myStatus), with Discord's colours and names.
+function statusColor(s) {
+    return s === "online" ? green : s === "idle" ? orange : s === "dnd" ? red : offline;
+}
+function statusLabel(s) {
+    return s === "online" ? "Online" : s === "idle" ? "Idle" : s === "dnd" ? "Do Not Disturb" : "Invisible";
+}

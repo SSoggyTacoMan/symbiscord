@@ -8,8 +8,11 @@ flowchart LR
   relay -- "TLS + WebSocket gateway" --> discord["Discord"]
 ```
 
-The phone can't speak modern TLS, so it never talks to Discord. The relay does everything
-clever, and the phone is a fast, thin, good-looking terminal.
+Stock Belle can't speak modern TLS, so in **relay mode** (the default) the phone never talks
+to Discord: the relay does everything clever, and the phone is a fast, thin, good-looking
+terminal. On a firmware with TLS 1.2 for Qt apps (Reborn CFW), **direct mode** runs the same
+relay logic inside the app and needs no server at all ([docs/DIRECT-MODE.md](docs/DIRECT-MODE.md)).
+Both modes have the same features; you pick one in Connection settings.
 
 | Folder | What |
 |---|---|
@@ -17,6 +20,7 @@ clever, and the phone is a fast, thin, good-looking terminal.
 | [`phone/`](phone/README.md) | The QML app, launcher, `.pro` for the `.sis`, dev loop |
 | [`pys60/`](pys60/symbiscord_pipe.py) | PyS60 pipe test: proves phone → relay → Discord in 2 minutes, no SDK |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | The phone ⇄ relay API |
+| [`docs/DIRECT-MODE.md`](docs/DIRECT-MODE.md) | Direct mode: the relay, inside the app |
 
 ## Quick start
 
@@ -27,12 +31,32 @@ clever, and the phone is a fast, thin, good-looking terminal.
 4. **The app:** build the `.sis` once ([phone/README.md](phone/README.md)), install, enter relay address + key,
    then scan the QR code it shows with the Discord app on your other phone.
    From then on it opens straight into your last channel, already live.
+5. **No relay (Reborn CFW):** on the first screen pick **Direct** instead, then scan the QR code.
+   Read the direct-mode part of the ban-risk section first: the token is then stored on the phone.
 
 ## What v1 does
 
 - Signs in as **your own account** by QR code (like Discord-WearOS): your DMs, group DMs and every server you're in.
-  The token stays on the relay; the phone never sees it.
-- Servers → channels → conversation, with Belle's own status bar, toolbar (Back / Options), list rows and menus.
+  In relay mode the token stays on the relay and the phone never sees it (direct mode: see below).
+- Laid out like Discord's mobile app: **DMs**, **Servers**, **Mentions** and **You** tabs on the home
+  screen; a server opens its channel list, a channel or DM the conversation. Belle's own status bar,
+  toolbar (Back / Options), list rows and menus throughout.
+- **Set your status** (Online, Idle, Do Not Disturb, Invisible) on the You tab. It's saved to your
+  account like the official apps do, so it sticks and shows on your other devices too.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:402760a48a2436d21dc22c914c2a0b896c5fed9fe209df1625ffe6ebf1235ac7 -->
+
+- **Mentions inbox:** Browse the past week's pings from servers and DMs, newest first and grouped
+  by conversation. Tap a ping to open its conversation and jump to the message if it's loaded.
+  In an uncached conversation, older mentions may require scrolling back beyond the initial 50 messages.
+
+<!-- /coderabbit-ai-generated:v1 -->
+- **Pinned messages** of the open channel (Options → Pinned messages).
+- **Quick replies** like Discord's Wear OS app: long-press a message → Quick reply… sends a canned
+  answer as a reply in one tap; Options → Quick message… sends one on its own.
+- **Send photos:** `+` next to the message box picks a picture from the phone; it's shrunk to at most
+  1280 px / 900 KB and re-encoded on the phone, so no EXIF (camera model, location) ever leaves it.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
@@ -40,13 +64,14 @@ clever, and the phone is a fast, thin, good-looking terminal.
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
-- Long-press a message: timestamp, Reply, Copy text, Mention author.
+- Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
 - Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
-Not in v1: uploads, reactions, threads/forums, voice (never), Belle notification-shade
+Not in v1: files other than photos, threads/forums, voice (never), Belle notification-shade
 entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
 
 ## Ban risk and Terms of Service: read this
@@ -63,9 +88,28 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 - **Behave like a person.** The relay only does what you do on the phone: no automation, a send rate
   limit, and `@everyone`/role pings are blocked from the phone.
 - **Media uploads get accounts flagged.** The Discord-WearOS author ran into this. Symbiscord
-  deliberately has no upload feature.
+  can send photos because the owner asked for it, knowing this. It only ever uploads a photo you
+  picked and sent yourself, one at a time and rate-limited like messages. If you want the lowest
+  risk, don't send photos.
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
   the token and the app asks you to sign in again.
+
+**Direct mode changes two things:**
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d27a709abdd3dc7fb6fec9d5abfac9e8836b00dbd37c1536742231b24d9f4013 -->
+
+- **The phone stores your Discord token** in its private settings database and sends it directly
+  to Discord. On firmware with Open4All/InstallServer patches, including Reborn, other apps and USB
+  file managers can read that folder. Anyone who obtains the token can take over your account.
+  Signing out deletes the local token and attempts to revoke it at Discord, but the app cannot
+  confirm revocation. Change your Discord password if revocation is unconfirmed or you lose the phone.
+
+<!-- /coderabbit-ai-generated:v1 -->
+- **The ban risk may be higher.** The phone copies the Discord web client's identify properties
+  and headers, but its TLS fingerprint is not a browser's. It signs in from your own connection,
+  though, so the "new location" security check is less likely than with a relay on a VPS.
 
 ## Where I deviated from the brief, and why
 
@@ -103,10 +147,11 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | Milestone | State |
 |---|---|
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
-| M1 read + live | Done: relay is tested end to end (34 tests, incl. QR sign-in against a fake gateway); QML written, untested on hardware |
+| M1 read + live | Done: relay is tested end to end (39 tests, incl. QR sign-in against a fake gateway); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
-| M4 packaging | `.pro`, `.qrc`, icon, launcher written. **`.sis` not built** (needs the Windows Qt SDK) |
+| M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 55 Node tests incl. render and emoji parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

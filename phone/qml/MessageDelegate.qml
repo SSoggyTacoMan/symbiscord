@@ -121,7 +121,7 @@ Item {
             id: thumbImg
             visible: thumb !== ""
             width: visible ? Math.min(240, parent.width) : 0
-            height: visible ? (thumbW > 0 ? Math.round(width * Math.min(thumbH / thumbW, 1.4)) : 160) : 0
+            height: visible ? (thumbW > 0 && thumbH > 0 ? Math.round(width * Math.min(thumbH / thumbW, 1.4)) : 160) : 0
             source: thumb !== "" && client ? client.mediaUrl(thumb) : ""
             sourceSize.width: 240
             fillMode: Image.PreserveAspectFit
@@ -156,11 +156,25 @@ Item {
             }
         }
 
+        // Reactions: one StyledText line built by util.js (labels escaped there); yours
+        // are in the accent colour. Long-press, React… to add or remove one.
+        Text {
+            visible: reactLine !== ""
+            width: parent.width
+            text: reactLine
+            textFormat: Text.StyledText
+            wrapMode: Text.Wrap
+            color: platformStyle.colorNormalMid
+            font.pixelSize: T.fontSmall
+        }
+
         Text {
             textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: sendState !== ""
             width: parent.width
-            text: sendState === "sending" ? "Sending…" : sendNote
+            text: sendState !== "sending" ? sendNote
+                : thumb !== "" && client && client.uploadPct >= 0 ? "Sending photo… " + client.uploadPct + "%"
+                : "Sending…"
             color: sendState === "failed" ? T.red : platformStyle.colorNormalMid
             font.pixelSize: T.fontTiny
             wrapMode: Text.Wrap
