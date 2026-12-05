@@ -443,7 +443,10 @@ class Relay:
             if ch is None:
                 continue  # a channel this relay doesn't show (allowlist, permissions)
             out.append({**msg, "where": where(ch, guild_names)})
-        return {"messages": out, "more": len(found) >= limit}
+        # `next` pages from the last ping Discord returned, shown or not: a page whose
+        # pings were all in hidden channels must not end the inbox early.
+        nxt = str(found[-1]["id"]) if found else ""
+        return {"messages": out, "more": len(found) >= limit, "next": nxt}
 
     async def pins(self, channel_id: int) -> dict:
         if self.backend.channel_info(channel_id) is None:

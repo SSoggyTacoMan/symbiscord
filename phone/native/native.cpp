@@ -303,8 +303,9 @@ int Native::httpCustom(const QString &method, const QString &url,
 void Native::httpAbort(int id)
 {
     if (m_uploads.contains(id)) {
-        // Still being prepared: photoPrepared() finds it gone and drops the result.
-        m_uploads.remove(id);
+        // Still being prepared: keep the entry (the destructor must still wait for its
+        // thread) and let photoPrepared() drop the result.
+        m_uploads[id].aborted = true;
         return;
     }
     QPointer<QNetworkReply> reply = m_http.take(id);
@@ -418,8 +419,10 @@ void Native::photoPrepared()
     const QString error = t->error;
     t->deleteLater();
     if (!m_uploads.contains(id))
-        return;  // aborted while preparing
+        return;
     const Upload up = m_uploads.take(id);
+    if (up.aborted)
+        return;  // cancelled while preparing
     if (jpeg.isEmpty()) {
         QString detail = error;
         detail.replace(QLatin1Char('"'), QLatin1Char('\''));

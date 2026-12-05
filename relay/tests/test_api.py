@@ -372,6 +372,23 @@ async def test_mentions_inbox_newest_first_with_where(env):
     assert body["messages"][1]["where"] == "#general · Nokia Nostalgia"
     older = await (await client.get("/mentions?before=" + a["id"], headers=H)).json()
     assert all(int(m["id"]) < int(a["id"]) for m in older["messages"])
+    assert body["next"] == a["id"]
+
+
+async def test_mentions_next_skips_past_hidden_channels(env):
+    client, relay, backend = env
+    gen = int(GENERAL)
+    shown = backend._make(gen, 910000000000000001, "<@" + str(ME_ID) + "> hi")
+    hidden = dict(shown, id=str(int(shown["id"]) - 1), channel="123")   # a channel the relay doesn't show
+
+    async def fake(before, limit):
+        return [shown, hidden][:limit]
+    backend.mentions = fake
+    body = await (await client.get("/mentions?limit=2", headers=H)).json()
+    assert [m["id"] for m in body["messages"]] == [shown["id"]]
+    assert body["more"] and body["next"] == hidden["id"]
+    empty = await (await client.get("/mentions?limit=50", headers=H)).json()
+    assert empty == {"messages": [shown | {"where": empty["messages"][0]["where"]}], "more": False, "next": hidden["id"]}
 
 
 async def test_pins(env):

@@ -1872,7 +1872,9 @@ function mentions(before, limit, cb) {
             msg.where = whereLabel(ch);
             out.push(msg);
         }
-        cb(null, { messages: out, more: list.length >= limit });
+        // `next`: the last ping Discord returned, shown or not (see the relay's mentions).
+        var last = list.length ? list[list.length - 1] : null;
+        cb(null, { messages: out, more: list.length >= limit, next: last && last.id ? String(last.id) : "" });
     });
 }
 

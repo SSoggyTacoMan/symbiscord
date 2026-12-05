@@ -118,12 +118,13 @@ private:
     QHash<int, QPointer<QNetworkReply> > m_http;
 
     struct Upload {
-        Upload() : thread(0) {}
+        Upload() : thread(0), aborted(false) {}
         QString url;
         QVariantMap headers;
         QVariantMap fields;
         QString fileField;
         PhotoPrepThread *thread;
+        bool aborted;                   // cancelled; the thread is still running
     };
     QHash<int, Upload> m_uploads;       // photos being prepared (not yet sent)
     GalleryThread *m_gallery;

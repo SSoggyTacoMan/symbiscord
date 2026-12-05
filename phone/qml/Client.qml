@@ -64,6 +64,7 @@ Item {
         mentionModel.clear();
         mentionsLoaded = false;
         mentionsMore = false;
+        mentionsNext = "";
         mentionsLoading = false;
         mentionsFailed = false;
         pinModel.clear();
@@ -80,6 +81,7 @@ Item {
     property bool mentionsLoading: false
     property bool mentionsFailed: false
     property bool mentionsMore: false
+    property string mentionsNext: ""     // where "Older mentions" continues from
     property bool mentionsLoaded: false
     property int mentionsGen: 0
     property string pinsChannel: ""
@@ -463,6 +465,7 @@ Item {
             pinModel.clear();
             mentionsLoaded = false;
             mentionsMore = false;
+            mentionsNext = "";
             pinsChannel = "";
             myStatus = "online";
             dmMentions = 0;
@@ -1253,10 +1256,10 @@ Item {
         });
     }
 
-    function loadMentions(more) {
+    function loadMentions(more, hops) {
         if (more && (mentionsLoading || !mentionsMore)) return;
         var gen = ++mentionsGen, conn = connectionId;
-        var before = more && mentionModel.count > 0 ? mentionModel.get(mentionModel.count - 1).mid : "";
+        var before = more ? mentionsNext : "";
         mentionsLoading = true;
         mentionsFailed = false;
         request("GET", "/mentions?limit=25" + (before !== "" ? "&before=" + before : ""), null, function (status, d) {
@@ -1274,8 +1277,13 @@ Item {
                 it.where = String(m.where || "");
                 mentionModel.append(it);
             }
-            client.mentionsMore = !!d.more && d.messages.length > 0;
+            client.mentionsNext = d.next ? String(d.next)
+                                : (mentionModel.count > 0 ? mentionModel.get(mentionModel.count - 1).mid : "");
+            client.mentionsMore = !!d.more && client.mentionsNext !== "";
             client.mentionsLoaded = true;
+            // A page of only hidden-channel pings showed nothing: look a little further.
+            if (d.messages.length === 0 && client.mentionsMore && (hops || 0) < 3)
+                client.loadMentions(true, (hops || 0) + 1);
         }, 20000);
     }
 

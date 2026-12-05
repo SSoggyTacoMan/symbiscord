@@ -1287,12 +1287,23 @@ test("mentions inbox: only channels we show, with where they were posted", () =>
     assert.equal(r.status, 200);
     assert.deepEqual(r.data.messages.map((m) => [m.id, m.where]), [[a, "@Alice"], [c, "#general · Test Server"]]);
     assert.equal(r.data.more, true);
+    assert.equal(r.data.next, c);
     assert.equal(r.data.messages[1].highlight, true);
     const url = d.env.calls.find((x) => x.url.indexOf("/mentions?") >= 0).url;
     assert.match(url, /limit=3&roles=true&everyone=true$/);
     d.run("GET", "/mentions?before=" + c + "&limit=500");
     assert.match(d.env.calls[d.env.calls.length - 1].url, new RegExp("limit=50&roles=true&everyone=true&before=" + c + "$"));
     assert.equal(d.run("GET", "/mentions?before=x").status, 400);
+});
+
+test("mentions inbox: `next` pages past pings in channels we don't show", () => {
+    const a = snow(Date.UTC(2026, 11, 3, 11), 1), b = snow(Date.UTC(2026, 11, 3, 10), 1);
+    const list = [msg(a, DM, ALICE, "psst"), msg(b, SECRET, BOB, "<@" + ME + "> hidden", { guild_id: GUILD })];
+    const d = boot({ routes: [(r) => r.url.indexOf("/users/@me/mentions?") >= 0 ? [200, list] : undefined] });
+    const r = d.run("GET", "/mentions?limit=2");
+    assert.deepEqual(r.data.messages.map((m) => m.id), [a]);
+    assert.equal(r.data.more, true);
+    assert.equal(r.data.next, b);
 });
 
 test("pins: rendered newest first; unknown channel refused", () => {
