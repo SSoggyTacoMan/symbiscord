@@ -48,8 +48,8 @@ function humanSize(bytes) {
 
 // "E:/Images/a.jpg" (or a Unix path) -> a file: URL for Image.source.
 function fileUrl(path) {
-    path = String(path).replace(/\\/g, "/");
-    return "file:///" + path.replace(/^\/+/, "");
+    path = String(path).replace(/\\/g, "/").replace(/^\/+/, "");
+    return "file:///" + encodeURIComponent(path).replace(/%2F/gi, "/").replace(/%3A/gi, ":");
 }
 
 function nonce() {
