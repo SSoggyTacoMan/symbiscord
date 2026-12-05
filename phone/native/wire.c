@@ -225,6 +225,7 @@ static int scalar_ok(const char *p, size_t n)
     if (n == 4 && memcmp(p, "true", 4) == 0) return 1;
     if (n == 5 && memcmp(p, "false", 5) == 0) return 1;
     if (n == 4 && memcmp(p, "null", 4) == 0) return 1;
+    if (i >= n) return 0;
     if (p[i] == '-') i++;
     if (i >= n) return 0;
     if (p[i] == '0') {
