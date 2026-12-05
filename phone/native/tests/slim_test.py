@@ -45,3 +45,13 @@ code, out = run('{"\\u0070resences":1,"ok":true}')
 if code != 0 or canonical(json.loads(out)) != canonical({"ok": True}):
     print("escaped drop key survived", code, out); sys.exit(1)
 print("slim OK (3000 fuzz docs + bad inputs)")
+
+# Exercise the production size gate and drop list called by DirectSocket.
+ready = {"op": 0, "t": "READY", "d": {
+    "user_settings_proto": "Wg0KCwoJaW52aXNpYmxl",
+    "presences": [{"blob": "x" * (65 * 1024)}],
+}}
+p = subprocess.run([BIN], input=json.dumps(ready).encode(), capture_output=True, check=True)
+del ready["d"]["presences"]
+assert json.loads(p.stdout) == ready, "the trimmed READY must still carry Invisible"
+print("gateway READY slimming OK")

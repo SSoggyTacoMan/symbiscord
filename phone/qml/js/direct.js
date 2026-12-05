@@ -675,10 +675,12 @@ var ready = false;             // gateway session up
 var everReady = false;         // a READY arrived since sign-in
 var synced = {};               // channels whose latest page was fetched this session
 var floors = {};               // channel -> oldest id from which the cache is gap-free
+var historyGen = 0;            // fresh READY invalidates snapshots; RESUMED preserves them
 var historyFetches = [];       // in-flight pages whose reaction snapshots may race the gateway
 var sends = {};                // nonce -> {t, done, msg, err, waiters[]}
 var ackToken = null;
 var subscribed = {};           // guild id -> channel id subscribed to (op 37)
+var statusRevision = 0;
 var myStatus = "online";       // online | idle | dnd | invisible, from the account's settings
 
 function displayName(u) {
@@ -1179,12 +1181,13 @@ function unreadState(cid, lastMessageId, ackedId) {
     return { unread: c[0], mentions: c[1], has_unread: has };
 }
 
-function publishUnread(cid, ping) {
+function publishUnread(cid, ping, activity) {
     var info = channelInfo(cid);
     if (!info) return;
     var st = unreadState(cid, info.last_message_id, info.acked_id);
     var f = { channel: cid, guild: info.guild, unread: st.unread, mentions: st.mentions,
               has_unread: st.has_unread };
+    if (activity && info.guild === DM_GUILD) f.activity = true;
     if (ping) f.ping = { author: ping.author.name, text: snippet(ping.text, 80), channel_name: info.name, id: ping.id };
     hub.publish("unread", f);
 }
@@ -1195,7 +1198,7 @@ function ingest(msg) {
     store.put(msg);
     hub.publish("msg", { channel: cid, message: msg });
     if (msg.mine) store.setLastRead(cid, msg.id);
-    publishUnread(cid, msg.highlight ? msg : null);
+    publishUnread(cid, msg.highlight ? msg : null, true);
 }
 
 function ingestEdit(msg) {
@@ -1478,6 +1481,7 @@ function resetSession() {
     pendingGuilds = {};
     synced = {};
     floors = {};
+    historyGen++;
     historyFetches = [];
     sends = {};
 }
@@ -1623,8 +1627,9 @@ function noteHistoryReaction(cid, mid) {
 
 // Newest `limit` messages (before `before`), rendered, oldest first.
 function history(cid, limit, before, cb, retried) {
-    var gen = sessionGen;
-    var fetch = { cid: cid, before: before, changed: {} };
+    var gen = historyGen, account = sessionGen;
+    var fetch = { cid: cid, before: before, changed: {}, edits: {} };
+    var finished = false;
     historyFetches.push(fetch);
 
     function untrack() {
@@ -1633,8 +1638,22 @@ function history(cid, limit, before, cb, retried) {
     }
 
     function finish(err, page, count, oldest) {
+        if (finished) return;
+        finished = true;
         untrack();
         cb(err, page, count, oldest);
+    }
+
+    function stale(err) {
+        if (finished) return true;
+        if (account !== sessionGen) {
+            // apiAnswer can sign us out while processing this very request's 401.
+            if (err && err.code === "signed_out") finish(err);
+            return true;
+        }
+        if (gen === historyGen) return false;
+        finish(new BackendError(409, "history_changed", "connection changed; reload messages"));
+        return true;
     }
 
     function reconcile(page, count, oldest, rounds) {
@@ -1642,8 +1661,14 @@ function history(cid, limit, before, cb, retried) {
         for (var i = 0; i < page.length; i++) {
             var msg = page[i];
             if (!msg || wasDeleted(cid, msg.id)) continue;
-            out.push(msg);
             if (fetch.changed[msg.id]) dirty.push(i);
+            var edit = fetch.edits[msg.id];
+            if (edit) {
+                var reactions = msg.reactions;
+                msg = copyMsg(edit);
+                msg.reactions = reactions;
+            }
+            out.push(msg);
         }
         if (!dirty.length) return finish(null, out, count, oldest);
         if (rounds >= 3)
@@ -1657,14 +1682,14 @@ function history(cid, limit, before, cb, retried) {
             // User sessions fetch one message through the channel history route.
             var path = "/channels/" + cid + "/messages?limit=1&around=" + msg.id;
             api("GET", path, null, function (err, list) {
-                if (failed) return;
+                if (failed || stale(err)) return;
                 var raw = list && list[0];
                 if (wasDeleted(cid, msg.id)) page[index] = null;
                 else if (err || !raw || String(raw.id) !== msg.id) {
                     failed = true;
                     return finish(err || new BackendError(502, "discord_error", "missing history message"));
                 } else if (fetch.changed[msg.id] === revision) {
-                    msg.reactions = renderReactions(raw.reactions);
+                    page[index] = renderMsg(raw);
                     delete fetch.changed[msg.id];
                 }
                 if (--remaining === 0) reconcile(page, count, oldest, rounds + 1);
@@ -1675,11 +1700,12 @@ function history(cid, limit, before, cb, retried) {
 
     var path = "/channels/" + cid + "/messages?limit=" + limit + (before ? "&before=" + before : "");
     api("GET", path, null, function (err, list) {
+        if (stale(err)) return;
         if (err) {
             if (err.status === 429 && !retried && err.retryAfter <= 5) {
                 untrack();
                 return E.setTimeout(function () {
-                    if (gen === sessionGen) history(cid, limit, before, cb, true);
+                    if (!stale()) history(cid, limit, before, cb, true);
                 }, err.retryAfter * 1000 + 100);
             }
             if (err.status === 403) err = new BackendError(403, "forbidden", "you can't read this channel's history");
@@ -1839,11 +1865,17 @@ function noteStatus(s) {
     hub.publish("presence", { status: s });
 }
 
+function sendPresence(s) {
+    if (gw.state === "open") gwSend({ op: 3, d: { status: s, since: 0, activities: [], afk: false } });
+}
+
 function setStatus(s, cb) {
     if (!own(STATUSES, s)) throw new BackendError(400, "bad_status", "one of online, idle, dnd, invisible");
+    var revision = statusRevision;
     api("PATCH", "/users/@me/settings-proto/1", { settings: statusProto(s) }, function (err) {
         if (err) return cb(err);
-        if (gw.state === "open") gwSend({ op: 3, d: { status: s, since: 0, activities: [], afk: false } });
+        if (revision !== statusRevision) return cb(null, myStatus);
+        sendPresence(s);
         noteStatus(s);
         cb(null, s);
     });
@@ -2105,6 +2137,7 @@ function subscribeChannel(cid) {
 function onReady(d) {
     me = d.user;
     users = {};
+    statusRevision++;
     myStatus = (d.user_settings_proto && statusFromProto(d.user_settings_proto)) || "online";
     rememberUser(me);
     if (d.auth_token) saveToken(d.auth_token);   // Discord rotated it
@@ -2246,6 +2279,12 @@ function dispatch(t, d) {
                 var held = store.get(d.channel_id, d.id);
                 if (held) upd.reactions = held.reactions || [];
             }
+            for (i = 0; i < historyFetches.length; i++) {
+                var fetch = historyFetches[i];
+                if (fetch.cid === d.channel_id && (!fetch.before || sfCmp(d.id, fetch.before) < 0))
+                    fetch.edits[d.id] = upd;
+            }
+            if (d.reactions !== undefined) noteHistoryReaction(d.channel_id, d.id);
             ingestEdit(upd);
         }
         break;
@@ -2253,7 +2292,14 @@ function dispatch(t, d) {
         if (channels[d.channel_id]) ingestDelete(d.channel_id, d.id);
         break;
     case "USER_SETTINGS_PROTO_UPDATE":      // changed on another device
-        if (d.settings && d.settings.type === 1 && d.settings.proto) noteStatus(statusFromProto(d.settings.proto));
+        if (d.settings && d.settings.type === 1 && d.settings.proto) {
+            var status = statusFromProto(d.settings.proto);
+            if (status) {
+                statusRevision++;
+                if (status !== myStatus) sendPresence(status);
+                noteStatus(status);
+            }
+        }
         break;
     case "MESSAGE_REACTION_ADD":
     case "MESSAGE_REACTION_REMOVE":

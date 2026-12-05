@@ -81,8 +81,10 @@ PageStackWindow {
     function confirmSignOut() { signOutDialog.open(); }
     function channelGone() {
         // The open conversation disappeared (deleted or access lost): go up a level.
-        if (!pageStack.currentPage || pageStack.currentPage.objectName !== "chat") return;
-        pageStack.pop();
+        var page = pageStack.currentPage;
+        if (!page || (page.objectName !== "chat" && page.objectName !== "pins")) return;
+        if (page.objectName === "pins") pageStack.pop(undefined, true);
+        if (pageStack.currentPage && pageStack.currentPage.objectName === "chat") pageStack.pop();
         toast("That channel is no longer available.");
     }
     function openLogin() {
@@ -91,10 +93,10 @@ PageStackWindow {
         pageStack.clear();
         pageStack.push(Qt.resolvedUrl("LoginPage.qml"), pages({}), true);
     }
-    function goHome() {
+    function goHome(initialTab) {
         signOutDialog.close();
         pageStack.clear();
-        pageStack.push(Qt.resolvedUrl("HomePage.qml"), pages({}), true);
+        pageStack.push(Qt.resolvedUrl("HomePage.qml"), pages({ initialTab: initialTab || "" }), true);
     }
     function openGuild(gid) {
         client.openGuild(gid);
@@ -119,8 +121,8 @@ PageStackWindow {
             pageStack.push(Qt.resolvedUrl("SetupPage.qml"), pages({ firstRun: true }), true);
             return;
         }
-        goHome();
         var last = client.lastChannel();
+        goHome(last.channel !== "" && last.guild === client.dmGuild ? "dms" : "");
         if (last.channel !== "") {
             // Straight back into the last conversation; Back still walks up the stack.
             client.resume(last);

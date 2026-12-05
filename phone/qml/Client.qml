@@ -34,6 +34,10 @@ Item {
     // ---- navigation ----------------------------------------------------------
     property string meName: ""
     property string meAvatar: ""
+    property bool statusPending: false
+    property int statusRevision: 0
+    property int statusRequest: 0
+    property string confirmedStatus: "online"
     property string myStatus: "online"    // online | idle | dnd | invisible (the account's)
     property int dmMentions: 0            // unread pings across DMs, for the DMs tab
     property int dmUnread: 0              // DM conversations with anything unread
@@ -61,6 +65,8 @@ Item {
     property alias messageModel: messageModel
     // A new backend or account: pings and pins fetched for the old one don't apply.
     onConnectionIdChanged: {
+        statusPending = false;
+        statusRequest++;
         mentionModel.clear();
         mentionsLoaded = false;
         mentionsMore = false;
@@ -150,6 +156,7 @@ Item {
         relayUrl = setting("relayUrl", "");
         relayKey = setting("relayKey", "");
         native.setRelayUrl(relayUrl);   // the only host whose certificate may be pinned
+        native.setRelayUploadTarget(relayUrl, relayKey);
         // Drafts survive an app restart; they are cleared on sign-out.
         var d = setting("drafts", "");
         try { S.drafts = d ? (JSON.parse(d) || {}) : {}; } catch (e) { S.drafts = {}; }
@@ -182,6 +189,7 @@ Item {
         }
         relayUrl = url;
         relayKey = key;
+        native.setRelayUploadTarget(relayUrl, relayKey);
         setSetting("relayUrl", relayUrl);
         setSetting("relayKey", relayKey);
         native.setRelayUrl(relayUrl);
@@ -220,7 +228,7 @@ Item {
         dmMentions = 0;
         dmUnread = 0;
         meAvatar = "";
-        myStatus = "online";
+        confirmStatus("online");
         currentGuild = "";
         currentGuildName = "";
         currentChannel = "";
@@ -442,8 +450,8 @@ Item {
         stopped = d.stopped || "";
         meName = d.me ? d.me.name : "";
         meAvatar = d.me && d.me.avatar ? d.me.avatar : "";
-        if (d.me && /^(online|idle|dnd|invisible)$/.test(d.me.status || "")) myStatus = d.me.status;
         signedIn = d.signed_in !== false;
+        if (d.me && signedIn && !statusPending) confirmStatus(d.me.status);
         if (!signedIn) {
             S.guilds = [];
             S.channels = {};
@@ -461,13 +469,21 @@ Item {
             channelModel.clear();
             messageModel.clear();
             dmModel.clear();
+            mentionsGen++;
+            pinsGen++;
+            mentionsLoading = false;
+            mentionsFailed = false;
+            pinsLoading = false;
+            pinsFailed = false;
+            statusPending = false;
+            statusRequest++;
             mentionModel.clear();
             pinModel.clear();
             mentionsLoaded = false;
             mentionsMore = false;
             mentionsNext = "";
             pinsChannel = "";
-            myStatus = "online";
+            confirmStatus("online");
             dmMentions = 0;
             dmUnread = 0;
             currentGuild = "";
@@ -594,19 +610,12 @@ Item {
         dmUnread = n;
     }
 
-    // A DM with new activity moves to the top, like Discord's DM list.
     function updateDmRow(cid, u) {
         for (var i = 0; i < dmModel.count; i++) {
             if (dmModel.get(i).cid !== cid) continue;
             dmModel.setProperty(i, "unread", u.unread);
             dmModel.setProperty(i, "mentions", u.mentions);
             dmModel.setProperty(i, "hasUnread", u.has_unread);
-            if (u.has_unread && i > 0) {
-                dmModel.move(i, 0, 1);
-                var ids = S.order[dmGuild] || [];
-                var j = ids.indexOf(cid);
-                if (j > 0) { ids.splice(j, 1); ids.unshift(cid); }
-            }
             break;
         }
         dmTotals();
@@ -628,6 +637,18 @@ Item {
     property int connGen: 0              // bumped by setMode: old mode's replies are dead
     property int outboxGen: 0            // bumped by setMode: old sends must not retry
     property int backoffStep: 0
+
+    // A new message moves its DM even if it was sent by us or already read.
+    function moveDmToTop(cid) {
+        var ids = S.order[dmGuild] || [];
+        var j = ids.indexOf(cid);
+        if (j > 0) { ids.splice(j, 1); ids.unshift(cid); }
+        for (var i = 1; i < dmModel.count; i++) {
+            if (dmModel.get(i).cid !== cid) continue;
+            dmModel.move(i, 0, 1);
+            break;
+        }
+    }
 
     function setOnline() {
         var wasDown = connState !== "online";
@@ -740,7 +761,7 @@ Item {
                 ready = e.ready;
                 stopped = e.stopped || "";
             } else if (e.type === "presence") {
-                if (/^(online|idle|dnd|invisible)$/.test(e.status || "")) myStatus = e.status;
+                confirmStatus(e.status);
             } else if (e.type === "tree") {
                 bootstrap(null);
             }
@@ -759,7 +780,10 @@ Item {
             }
         }
         var ch = S.channels[e.channel];
-        if (ch && ch.guild === dmGuild) updateDmRow(e.channel, S.unread[e.channel]);
+        if (ch && ch.guild === dmGuild) {
+            if (e.activity) moveDmToTop(e.channel);
+            updateDmRow(e.channel, S.unread[e.channel]);
+        }
         else if (ch) {
             var t = guildTotals(ch.guild);
             for (i = 0; i < guildModel.count; i++) {
@@ -1245,14 +1269,25 @@ Item {
     }
 
     // ---- status, mentions inbox, pins ------------------------------------------
+    function confirmStatus(st) {
+        if (!/^(online|idle|dnd|invisible)$/.test(st || "")) return;
+        statusRevision++;
+        confirmedStatus = st;
+        myStatus = st;
+    }
+
     function setStatus(st) {
-        if (st === myStatus) return;
-        var old = myStatus;
-        myStatus = st;                         // at once; put back if Discord says no
-        messageAction("/status", { status: st }, function (ok, why) {
-            if (ok) return;
-            if (client.myStatus === st) client.myStatus = old;
-            client.notice("Status not changed: " + why + ".");
+        if (statusPending || st === myStatus) return;
+        statusPending = true;
+        var revision = statusRevision, req = ++statusRequest;
+        myStatus = st;
+        messageAction("/status", { status: st }, function (ok, result) {
+            if (req !== client.statusRequest) return;
+            // A presence event (or sign-out) may have superseded this selection.
+            if (revision === client.statusRevision && ok) client.confirmStatus(result.status);
+            client.statusPending = false;
+            client.myStatus = client.confirmedStatus;
+            if (!ok) client.notice("Status not changed: " + result + ".");
         });
     }
 

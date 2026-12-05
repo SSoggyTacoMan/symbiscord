@@ -1,13 +1,15 @@
 import asyncio
 import io
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
 from symrelay.api import make_app
 from symrelay.config import Config
-from symrelay.core import Relay
+from symrelay.core import BackendError, Relay
 from symrelay.demo import ME_ID, DemoBackend
+from symrelay.discord_bridge import Bridge
 from symrelay.media import MediaCache, allowed_url
 from symrelay.ratelimit import TokenBucket
 from symrelay.store import Store
@@ -376,19 +378,31 @@ async def test_mentions_inbox_newest_first_with_where(env):
 
 
 async def test_mentions_next_skips_past_hidden_channels(env):
-    client, relay, backend = env
-    gen = int(GENERAL)
-    shown = backend._make(gen, 910000000000000001, "<@" + str(ME_ID) + "> hi")
-    hidden = dict(shown, id=str(int(shown["id"]) - 1), channel="123")   # a channel the relay doesn't show
+    client, _, backend = env
+    shown = backend._make(int(GENERAL), 910000000000000001, "<@" + str(ME_ID) + "> hi")
+    hidden_id = int(shown["id"]) + 1
+    hidden = SimpleNamespace(id=hidden_id, channel=SimpleNamespace(id=123))
+    visible = SimpleNamespace(id=int(shown["id"]), channel=SimpleNamespace(id=int(GENERAL)))
 
-    async def fake(before, limit):
-        return [shown, hidden][:limit]
-    backend.mentions = fake
-    body = await (await client.get("/mentions?limit=2", headers=H)).json()
-    assert [m["id"] for m in body["messages"]] == [shown["id"]]
-    assert body["more"] and body["next"] == hidden["id"]
-    empty = await (await client.get("/mentions?limit=50", headers=H)).json()
-    assert empty == {"messages": [shown | {"where": empty["messages"][0]["where"]}], "more": False, "next": hidden["id"]}
+    async def recent_mentions(limit, before):
+        for item in [m for m in (hidden, visible) if m.id < getattr(before, "id", hidden_id + 1)][:limit]:
+            yield item
+
+    bridge = SimpleNamespace(
+        client=SimpleNamespace(recent_mentions=recent_mentions,
+                               get_channel=lambda cid: cid if cid == int(GENERAL) else None),
+        _readable=lambda _: True, render=lambda _: shown,
+    )
+
+    async def mentions(before, limit):
+        return await Bridge.mentions(bridge, before, limit)
+
+    backend.mentions = mentions
+    body = await (await client.get("/mentions?limit=1", headers=H)).json()
+    assert body == {"messages": [], "more": True, "next": str(hidden_id)}
+    older = await (await client.get(f"/mentions?limit=2&before={hidden_id}", headers=H)).json()
+    assert [m["id"] for m in older["messages"]] == [shown["id"]]
+    assert not older["more"] and older["next"] == shown["id"]
 
 
 async def test_pins(env):
@@ -414,11 +428,12 @@ def _jpeg(size=(64, 48), exif: bytes | None = None) -> bytes:
 
 def _form(fields: dict, data: bytes | None, filename="photo.jpg"):
     import aiohttp
-    form = aiohttp.FormData(default_to_multipart=True)
+    form = aiohttp.MultipartWriter("form-data")
     for k, v in fields.items():
-        form.add_field(k, v)
+        form.append(v).set_content_disposition("form-data", name=k)
     if data is not None:
-        form.add_field("file", data, filename=filename, content_type="image/jpeg")
+        part = form.append(data, {"Content-Type": "image/jpeg"})
+        part.set_content_disposition("form-data", name="file", filename=filename)
     return form
 
 
@@ -471,3 +486,51 @@ async def test_upload_refusals(env):
     Image.new("RGB", (4, 4)).save(gif, "GIF")
     r = await client.post("/upload", data=_form({"channel": GENERAL}, gif.getvalue()), headers=H)
     assert r.status == 400 and (await r.json())["error"] == "bad_photo"
+
+
+async def test_upload_admission_skips_processing_retries_and_rate_limits(env, monkeypatch):
+    from symrelay import core
+
+    _, relay, _ = env
+    seen = []
+    monkeypatch.setattr(core, "clean_photo", lambda data: seen.append(data) or data)
+    cid = int(GENERAL)
+    first = await relay.send_photo(cid, "", "same", None, b"first")
+    retry = await relay.send_photo(cid, "", "same", None, b"retry")
+    assert retry == first
+    await relay.send_photo(cid, "", "next", None, b"second")
+    with pytest.raises(core.RateLimited):
+        await relay.send_photo(cid, "", "limited", None, b"third")
+    assert seen == [b"first", b"second"]
+
+
+async def test_upload_cannot_dispatch_after_session_reset(env, monkeypatch):
+    from symrelay import core
+
+    _, relay, backend = env
+    cid = int(GENERAL)
+    original = len(backend._history[cid])
+
+    async def reset_during_preparation(fn, data):
+        relay.reset_session()
+        return data
+
+    monkeypatch.setattr(core.asyncio, "to_thread", reset_during_preparation)
+    with pytest.raises(BackendError, match="sign-in changed"):
+        await relay.send_photo(cid, "", "old", None, b"photo")
+    assert len(backend._history[cid]) == original
+
+
+async def test_upload_removes_xmp_and_demo_caption_edit_preserves_attachment(env):
+    _, relay, backend = env
+    xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>private</x:xmpmeta>"
+    jpeg = _jpeg()
+    photo = jpeg[:2] + b"\xff\xe1" + (len(xmp) + 2).to_bytes(2, "big") + xmp + jpeg[2:]
+    cid = int(GENERAL)
+    sent = await relay.send_photo(cid, "caption", None, None, photo)
+    assert xmp not in backend.last_photo
+    mid = int(sent["id"])
+    edited = await relay.edit(cid, mid, "new caption")
+    assert edited["attachments"] == sent["attachments"]
+    assert relay.store.get(mid) == edited
+    assert backend._find(cid, mid) == edited

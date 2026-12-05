@@ -91,7 +91,10 @@ def clean_photo(data: bytes) -> bytes:
             if w < 1 or h < 1 or w * h > PHOTO_MAX_PIXELS:
                 raise ValueError("picture too large")
             clean = fmt == "JPEG" and max(w, h) <= PHOTO_MAX_SIDE and not im.info.get("exif") \
-                and "icc_profile" not in im.info and not im.info.get("comment")
+                and "icc_profile" not in im.info and not im.info.get("comment") \
+                and not any(marker == "APP1" and payload.startswith((
+                    b"http://ns.adobe.com/xap/1.0/\0", b"http://ns.adobe.com/xmp/extension/\0"
+                )) for marker, payload in getattr(im, "applist", ()))
             if clean:
                 im.load()  # proves the data decodes
                 return data

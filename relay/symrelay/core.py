@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 import time
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from .config import Config
 from .highlight import HighlightInput, HighlightRules, is_highlight
@@ -52,6 +52,12 @@ class RateLimited(Exception):
         self.retry_after = retry_after
 
 
+class MentionsPage(NamedTuple):
+    messages: list[dict]
+    raw_count: int
+    last_id: str
+
+
 class Backend(Protocol):
     ready: bool
 
@@ -76,7 +82,7 @@ class Backend(Protocol):
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes, filename: str
     ) -> dict: ...
     async def set_status(self, status: str) -> None: ...
-    async def mentions(self, before: int | None, limit: int) -> list[dict]: ...
+    async def mentions(self, before: int | None, limit: int) -> MentionsPage: ...
     async def pins(self, channel_id: int) -> list[dict]: ...
 
 
@@ -90,11 +96,13 @@ class Relay:
         self.started_at = time.time()
         self._synced: set[int] = set()       # channels whose latest page we fetched this run
         self._floor: dict[int, int] = {}     # oldest id from which the cache is gap-free
+        self._session_gen = 0
         self._sends: dict[str, tuple[float, asyncio.Future]] = {}
         self.account = None                  # account.Account, when sign-in is managed
 
     def reset_session(self) -> None:
         """The backend was swapped (sign-in/out): nothing fetched so far is trustworthy."""
+        self._session_gen += 1
         self._synced.clear()
         self._floor.clear()
         self._sends.clear()
@@ -144,7 +152,7 @@ class Relay:
         self.hub.publish("msg", channel=msg["channel"], message=msg)
         if msg.get("mine"):
             self.store.set_last_read(ch, int(msg["id"]))
-        self._publish_unread(ch, ping=msg if msg.get("highlight") else None)
+        self._publish_unread(ch, ping=msg if msg.get("highlight") else None, activity=True)
         if int(msg["id"]) % 50 == 0:  # cheap, occasional
             self.store.prune(ch)
 
@@ -200,10 +208,12 @@ class Relay:
         has = unread > 0 or (last_message_id or 0) > last_read
         return {"unread": unread, "mentions": mentions, "has_unread": has}
 
-    def _publish_unread(self, channel_id: int, ping: dict | None = None) -> None:
+    def _publish_unread(self, channel_id: int, ping: dict | None = None, activity: bool = False) -> None:
         info = self.backend.channel_info(channel_id) or {}
         state = self.unread_state(channel_id, info.get("last_message_id"), info.get("acked_id"))
         fields = {"channel": str(channel_id), "guild": info.get("guild"), **state}
+        if activity and info.get("kind") in ("dm", "group"):
+            fields["activity"] = True
         if ping:
             fields["ping"] = {
                 "author": ping["author"]["name"],
@@ -345,16 +355,21 @@ class Relay:
             raise BackendError(400, "too_long", "max " + str(MAX_CONTENT) + " characters")
         if self.backend.channel_info(channel_id) is None:
             raise BackendError(404, "unknown_channel")
-        try:
-            photo = await asyncio.to_thread(clean_photo, data)   # PIL work off the event loop
-        except ValueError as e:
-            raise BackendError(400, "bad_photo", str(e))
-        return await self._once(
-            nonce,
-            lambda: self.backend.send_photo(
+        generation = self._session_gen
+        backend = self.backend
+
+        async def post() -> dict:
+            try:
+                photo = await asyncio.to_thread(clean_photo, data)
+            except ValueError as e:
+                raise BackendError(400, "bad_photo", str(e))
+            if generation != self._session_gen or backend is not self.backend:
+                raise BackendError(409, "session_changed", "sign-in changed while preparing the photo")
+            return await backend.send_photo(
                 channel_id, self._expand_mentions(channel_id, content), nonce, reply_to, photo, "photo.jpg"
-            ),
-        )
+            )
+
+        return await self._once(nonce, post)
 
     async def _once(self, nonce: str | None, post) -> dict:
         """Run `post()` once per nonce: a retry of a send already performed (or still being
@@ -374,10 +389,15 @@ class Relay:
             self._sends[nonce] = (now, fut)
         try:
             msg = await post()
-        except Exception as e:
-            self._sends.pop(nonce or "", None)  # failed: allow a genuine retry
-            fut.set_exception(e)
-            fut.exception()  # mark retrieved; concurrent waiters still see it
+        except (Exception, asyncio.CancelledError) as e:
+            # A reset or an expired nonce may have admitted a different send.
+            if nonce and nonce in self._sends and self._sends[nonce][1] is fut:
+                del self._sends[nonce]
+            if isinstance(e, asyncio.CancelledError):
+                fut.cancel()
+            else:
+                fut.set_exception(e)
+                fut.exception()  # mark retrieved; concurrent waiters still see it
             raise
         fut.set_result(msg)
         return msg
@@ -438,15 +458,14 @@ class Relay:
         found = await self.backend.mentions(before, limit)
         guild_names = {g["id"]: g["name"] for g in self.backend.guilds()}
         out = []
-        for msg in found:
+        for msg in found.messages:
             ch = self.backend.channel_info(int(msg["channel"]))
             if ch is None:
                 continue  # a channel this relay doesn't show (allowlist, permissions)
             out.append({**msg, "where": where(ch, guild_names)})
         # `next` pages from the last ping Discord returned, shown or not: a page whose
         # pings were all in hidden channels must not end the inbox early.
-        nxt = str(found[-1]["id"]) if found else ""
-        return {"messages": out, "more": len(found) >= limit, "next": nxt}
+        return {"messages": out, "more": found.raw_count >= limit, "next": found.last_id}
 
     async def pins(self, channel_id: int) -> dict:
         if self.backend.channel_info(channel_id) is None:

@@ -15,7 +15,7 @@ import logging
 
 import discord
 
-from .core import BackendError, Relay
+from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
 from .render import MAX_REACTIONS, Resolvers, avatar_path, editable, media_path, reaction, snippet, to_html, to_text
 
@@ -457,7 +457,7 @@ class Bridge:
         except discord.HTTPException as e:
             raise BackendError(502, "discord_error", str(e.text or e)[:200])
 
-    async def mentions(self, before: int | None, limit: int) -> list[dict]:
+    async def mentions(self, before: int | None, limit: int) -> MentionsPage:
         try:
             found = [m async for m in self.client.recent_mentions(
                 limit=limit, before=discord.Object(id=before) if before else discord.utils.MISSING)]
@@ -468,7 +468,7 @@ class Bridge:
             ch = self.client.get_channel(m.channel.id)
             if ch is not None and self._readable(ch):
                 out.append(self.render(m))
-        return out
+        return MentionsPage(out, len(found), str(found[-1].id) if found else "")
 
     async def pins(self, channel_id: int) -> list[dict]:
         ch = self._channel(channel_id)

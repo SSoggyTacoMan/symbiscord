@@ -140,6 +140,19 @@ void Native::setRelayUrl(const QString &url)
     g_relayPort = u.port(443);
 }
 
+void Native::setRelayUploadTarget(const QString &url, const QString &key)
+{
+    if (url == m_relayUploadUrl && key == m_relayUploadKey)
+        return;
+    m_relayUploadUrl = url;
+    m_relayUploadKey = key;
+    const QSet<int> cancelled = m_relayUploads;
+    foreach (int id, cancelled) {
+        httpAbort(id);
+        emit httpDone(id, 0, QString(), QString());
+    }
+}
+
 bool Native::isRelayHost(const QString &host, int port)
 {
     QMutexLocker lock(&g_lock);
@@ -302,6 +315,7 @@ int Native::httpCustom(const QString &method, const QString &url,
 
 void Native::httpAbort(int id)
 {
+    m_relayUploads.remove(id);
     if (m_uploads.contains(id)) {
         // Still being prepared: keep the entry (the destructor must still wait for its
         // thread) and let photoPrepared() drop the result.
@@ -326,6 +340,7 @@ void Native::httpFinished()
     if (!m_http.contains(id))
         return;  // aborted
     m_http.remove(id);
+    m_relayUploads.remove(id);
     const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     const int status = code.isValid() ? code.toInt() : 0;
     const QByteArray raw = reply->read(HTTP_BODY_MAX);
@@ -358,20 +373,27 @@ void Native::galleryDone()
 }
 
 // Discord's create-message endpoint, or the relay's /upload: nothing else gets a file.
-bool Native::uploadAllowed(const QUrl &u)
+bool Native::directUpload(const QUrl &u)
 {
+    return isDiscordHost(u.host()) && u.port(443) == 443 &&
+           QRegExp(QLatin1String("/api/v\\d+/channels/\\d{1,20}/messages")).exactMatch(u.path());
+}
+
+bool Native::uploadAllowed(const QString &url, const QVariantMap &headers) const
+{
+    const QUrl u(url);
     if (u.scheme() != QLatin1String("https") || !u.userInfo().isEmpty() || u.hasQuery() || u.hasFragment())
         return false;
-    const QString path = u.path();
-    if (isDiscordHost(u.host()) && (u.port() == -1 || u.port() == 443))
-        return QRegExp(QLatin1String("/api/v\\d+/channels/\\d{1,20}/messages")).exactMatch(path);
-    return isRelayHost(u.host(), u.port(443)) && path.endsWith(QLatin1String("/upload"));
+    return directUpload(u) ||
+           (!m_relayUploadUrl.isEmpty() && url == m_relayUploadUrl + QLatin1String("/upload") &&
+            headers.contains(QLatin1String("X-Relay-Key")) &&
+            headers.value(QLatin1String("X-Relay-Key")).toString() == m_relayUploadKey);
 }
 
 int Native::uploadPhoto(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
                         const QString &fileField, const QString &path)
 {
-    if (!m_nam || !uploadAllowed(QUrl(url)))
+    if (!m_nam || !uploadAllowed(url, headers))
         return 0;
     // Field names go into part headers: keep them to plain names like "files[0]".
     const QRegExp name(QLatin1String("[A-Za-z0-9_\\[\\]]{1,32}"));
@@ -389,6 +411,7 @@ int Native::uploadPhoto(const QString &url, const QVariantMap &headers, const QV
     const int id = nextId();
     up.thread->setProperty("symbiscordHttpId", id);
     m_uploads.insert(id, up);
+    if (!directUpload(QUrl(url))) m_relayUploads.insert(id);
     connect(up.thread, SIGNAL(finished()), this, SLOT(photoPrepared()));
     up.thread->start(QThread::LowPriority);
     return id;
@@ -423,7 +446,13 @@ void Native::photoPrepared()
     const Upload up = m_uploads.take(id);
     if (up.aborted)
         return;  // cancelled while preparing
+    if (!uploadAllowed(up.url, up.headers)) {
+        m_relayUploads.remove(id);
+        emit httpDone(id, 0, QString(), QString());
+        return;
+    }
     if (jpeg.isEmpty()) {
+        m_relayUploads.remove(id);
         QString detail = error;
         detail.replace(QLatin1Char('"'), QLatin1Char('\''));
         emit httpDone(id, 0, QLatin1String("{\"error\":\"bad_photo\",\"detail\":\"") + detail + QLatin1String("\"}"),

@@ -19,6 +19,7 @@
 #include <QtCore/QObject>
 #include <QtCore/QPair>
 #include <QtCore/QPointer>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QThread>
@@ -62,6 +63,7 @@ public:
     Q_INVOKABLE void setDiscordHeaders(const QVariantMap &headers);
     // The relay's https URL; its certificate may be pinned on first use. "" = none.
     Q_INVOKABLE void setRelayUrl(const QString &url);
+    Q_INVOKABLE void setRelayUploadTarget(const QString &url, const QString &key);
     Q_INVOKABLE QString randomHex(int bytes);
 
     // QR sign-in. raPrepare() generates a key on a worker thread (tens of seconds on an
@@ -129,7 +131,11 @@ private:
     QHash<int, Upload> m_uploads;       // photos being prepared (not yet sent)
     GalleryThread *m_gallery;
     int nextId();
-    static bool uploadAllowed(const QUrl &u);
+    QString m_relayUploadUrl;
+    QString m_relayUploadKey;
+    QSet<int> m_relayUploads;           // preparing or posting
+    static bool directUpload(const QUrl &url);
+    bool uploadAllowed(const QString &url, const QVariantMap &headers) const;
 };
 
 #endif

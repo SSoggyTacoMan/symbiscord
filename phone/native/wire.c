@@ -378,3 +378,24 @@ void ws_apply_mask(unsigned char *data, size_t n, const unsigned char mask[4], s
     for (i = 0; i < n; i++)
         data[i] ^= mask[(offset + i) & 3];
 }
+
+// Keys a phone never shows. Dropped (at any depth) from messages over 64 KiB.
+static const char *const kDropKeys[] = {
+    "presences", "merged_presences", "members", "emojis", "stickers", "soundboard_sounds",
+    "guild_experiments", "experiments", "sessions",
+    "connected_accounts", "relationships", "notes", "tutorial", "consents",
+    "guild_scheduled_events", "stage_instances", "threads", "voice_states",
+    "embedded_activities", "activity_instances", "application_command_counters",
+    "features", "geo_ordered_rtc_regions", "pending_payments", "user_guild_settings",
+    "game_relationships", "friend_suggestion_count", "lazy_private_channels_marker"
+};
+static const size_t SLIM_ABOVE = 64 * 1024;
+
+size_t gateway_slim(char *buf, size_t n)
+{
+    size_t slim;
+    if (n <= SLIM_ABOVE)
+        return n;
+    slim = json_drop_keys(buf, n, kDropKeys, sizeof(kDropKeys) / sizeof(kDropKeys[0]));
+    return slim ? slim : n;
+}

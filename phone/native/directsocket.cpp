@@ -11,17 +11,6 @@
 #include "native.h"
 #include "wire.h"
 
-// Keys a phone never shows. Dropped (at any depth) from messages over SLIM_ABOVE bytes.
-static const char *const kDropKeys[] = {
-    "presences", "merged_presences", "members", "emojis", "stickers", "soundboard_sounds",
-    "guild_experiments", "experiments", "user_settings_proto", "sessions",
-    "connected_accounts", "relationships", "notes", "tutorial", "consents",
-    "guild_scheduled_events", "stage_instances", "threads", "voice_states",
-    "embedded_activities", "activity_instances", "application_command_counters",
-    "features", "geo_ordered_rtc_regions", "pending_payments", "user_guild_settings",
-    "game_relationships", "friend_suggestion_count", "lazy_private_channels_marker"
-};
-static const int SLIM_ABOVE = 64 * 1024;
 static const int MAX_HEADER = 16 * 1024;
 static const int DELIVERY_BUDGET = 24 * 1024 * 1024;  // leave room in the 64 MiB heap for Qt and JS
 static const int MAX_MESSAGE = 24 * 1024 * 1024;  // refuse anything bigger than this
@@ -349,13 +338,9 @@ void DirectSocket::deliver(const QByteArray &payload)
         text = payload;
     }
 
-    if (text.size() > SLIM_ABOVE) {
-        const size_t n = json_drop_keys(text.data(), (size_t)text.size(), kDropKeys,
-                                        sizeof(kDropKeys) / sizeof(kDropKeys[0]));
-        if (n > 0)
-            text.truncate((int)n);
-        // n == 0: not JSON we understand; pass it on untouched and let JS decide.
-    }
+    const size_t slim = gateway_slim(text.data(), (size_t)text.size());
+    if (slim < (size_t)text.size())
+        text.truncate((int)slim);
     // Inflating grows `text` in doublings and slimming only truncates it: give the
     // slack back before the UTF-16 copy below doubles what is left.
     text.squeeze();

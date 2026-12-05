@@ -11,7 +11,7 @@ import itertools
 import random
 import time
 
-from .core import BackendError, Relay
+from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
 from .render import Resolvers, apply_reaction, avatar_path, editable, reaction, to_html, to_text
 
@@ -227,7 +227,8 @@ class DemoBackend:
     async def edit(self, channel_id: int, message_id: int, content: str) -> dict:
         old = self._find(channel_id, message_id)
         new = self._make(channel_id, ME_ID, content, reply_to=int(old["reply"]["id"]) if old.get("reply") else None)
-        new.update(id=old["id"], ts=old["ts"], edited=True, reactions=old.get("reactions", []))
+        new.update(id=old["id"], ts=old["ts"], edited=True, reactions=old.get("reactions", []),
+                   attachments=old.get("attachments", []))
         self._history[channel_id][self._history[channel_id].index(old)] = new
         return new
 
@@ -250,11 +251,12 @@ class DemoBackend:
     async def set_status(self, status: str) -> None:
         self._status = status
 
-    async def mentions(self, before: int | None, limit: int) -> list[dict]:
+    async def mentions(self, before: int | None, limit: int) -> MentionsPage:
         found = [m for msgs in self._history.values() for m in msgs
                  if m["highlight"] and not m["mine"] and (before is None or int(m["id"]) < before)]
         found.sort(key=lambda m: int(m["id"]), reverse=True)
-        return found[:limit]
+        page = found[:limit]
+        return MentionsPage(page, len(page), page[-1]["id"] if page else "")
 
     async def pins(self, channel_id: int) -> list[dict]:
         ids = self._pinned.get(channel_id, [])

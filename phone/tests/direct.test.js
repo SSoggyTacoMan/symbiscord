@@ -572,11 +572,16 @@ test("read: marker moves, Discord ack with rotating ack token, read elsewhere", 
 
 test("a DM always counts as a mention; own messages never do", () => {
     const d = boot();
+    const initial = d.run("GET", "/bootstrap").data;
     d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 9), DM, ALICE, "psst"));
     d.dispatch("MESSAGE_CREATE", msg(snow(Date.UTC(2026, 11, 3, 12), 10), DM, ME, "yes?"));
     const b = d.run("GET", "/bootstrap").data;
     const dm = b.guilds[0].channels[0];
     assert.equal(dm.unread, 0, "replying marks the conversation read");
+    const events = d.run("GET", "/events?since=" + initial.seq + "&epoch=" + initial.epoch + "&timeout=0").data.events;
+    assert.deepEqual(events.filter((e) => e.channel === DM).map((e) => [e.type, e.activity, e.has_unread]),
+                     [["unread", true, true], ["unread", true, false]]);
+
 });
 
 test("system messages, replies, attachments, embeds", () => {
@@ -1151,11 +1156,37 @@ test("history refreshes overlapping reactions without replaying deltas", () => {
     const retry = d.env.calls.at(-1);
     assert.notEqual(retry, refresh);
     assert.equal(retry.url, refresh.url);
+    d.dispatch("MESSAGE_UPDATE", msg(id, GENERAL, ALICE, "edited while loading", { edited_timestamp: "2026-12-03T13:00:10Z" }));
     retry.cb(200, JSON.stringify([snapshot(1)]));
     d.env.flush();
     assert.deepEqual(pending.data.messages.map((m) => [m.id, m.reactions.map((r) => r.n)]), [[id, [1]], [other, []]]);
+    assert.equal(pending.data.messages[0].text, "edited while loading");
     assert.deepEqual(d.run("GET", path).data.messages, pending.data.messages);
 });
+
+test("fresh READY rejects an around callback; RESUMED preserves it", () => {
+    for (const event of ["READY", "RESUMED"]) {
+        const d = boot();
+        const id = snow(Date.UTC(2026, 11, 3, 13), 1);
+        const pending = d.req("GET", "/messages?channel=" + GENERAL);
+        const page = d.env.calls.at(-1);
+        const raw = msg(id, GENERAL, ALICE, "snapshot");
+        d.dispatch("MESSAGE_REACTION_REMOVE_ALL", { channel_id: GENERAL, message_id: id });
+        page.cb(200, JSON.stringify([raw]));
+        const refresh = d.env.calls.at(-1);
+        assert.ok(refresh.url.endsWith("&around=" + id));
+        d.dispatch(event, event === "READY" ? readyPayload() : {});
+        refresh.cb(200, JSON.stringify([raw]));
+        d.env.flush();
+        if (event === "READY") {
+            assert.equal(pending.data.error, "history_changed");
+            assert.equal(d.ctx.store.latest(GENERAL, 50).length, 0);
+        } else {
+            assert.equal(pending.data.messages[0].id, id);
+        }
+    }
+});
+
 
 test("edit: only your own message, PATCH with mentions expanded, the phone sees it at once", () => {
     const { d, theirs, mine } = withMessages([(r) => r.method === "PATCH"
@@ -1263,6 +1294,25 @@ test("status: read from the settings proto, set like the official client, synced
     const bad = d.run("POST", "/status", { status: "away" });
     assert.equal(bad.status, 400);
     assert.equal(bad.data.error, "bad_status");
+});
+
+test("account status wins whether its update beats or follows the PATCH", () => {
+    for (const eventFirst of [true, false]) {
+        const d = boot();
+        const pending = d.req("POST", "/status", { status: "idle" });
+        const patch = d.env.calls.at(-1);
+        const update = () => d.dispatch("USER_SETTINGS_PROTO_UPDATE", {
+            settings: { type: 1, proto: "Wg0KCwoJaW52aXNpYmxl" },
+        });
+        if (eventFirst) update();
+        patch.cb(200, "{}");
+        if (!eventFirst) update();
+        d.env.flush();
+        assert.equal(pending.data.status, eventFirst ? "invisible" : "idle");
+        assert.equal(d.run("GET", "/health").data.me.status, "invisible");
+        const sent = d.env.gwSent.filter((f) => f.op === 3).map((f) => f.d.status);
+        assert.deepEqual(sent, eventFirst ? ["invisible"] : ["idle", "invisible"]);
+    }
 });
 
 test("status: a failed save changes nothing", () => {

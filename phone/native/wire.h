@@ -19,6 +19,9 @@ extern "C" {
  * them before the text reaches the JS engine keeps JSON.parse inside the phone's heap. */
 size_t json_drop_keys(char *buf, size_t n, const char *const *keys, size_t nkeys);
 
+/* Applies the gateway's production drop list and size threshold. */
+size_t gateway_slim(char *buf, size_t n);
+
 /* ---- WebSocket framing (RFC 6455, client side) --------------------------------- */
 enum {
     WS_CONT = 0x0, WS_TEXT = 0x1, WS_BINARY = 0x2,

@@ -18,7 +18,7 @@ int main(int argc, char **argv)
         }
     }
     if (ferror(stdin)) { fputs("read error\n", stderr); free(buf); return 2; }
-    r = json_drop_keys(buf, n, (const char *const *)(argv + 1), (size_t)(argc - 1));
+    r = argc == 1 ? gateway_slim(buf, n) : json_drop_keys(buf, n, (const char *const *)(argv + 1), (size_t)(argc - 1));
     const size_t expected = r ? r : 3;
     const size_t written = fwrite(r ? buf : "ERR", 1, expected, stdout);
     free(buf);

@@ -13,7 +13,8 @@
 
 #include <algorithm>
 
-static const int SCAN_FILES_MAX = 4000;   // files looked at per scan, at most
+static const int SCAN_ENTRIES_MAX = 4000;
+static const int PNG_MAX_PIXELS = 2 * 1024 * 1024;  // Qt 4 may decode the entire PNG before scaling
 
 QStringList pictureRoots()
 {
@@ -43,24 +44,37 @@ static bool newerFirst(const QPair<qint64, QString> &a, const QPair<qint64, QStr
 void GalleryThread::run()
 {
     QList<QPair<qint64, QString> > all;
-    QStringList filters;
-    filters << QLatin1String("*.jpg") << QLatin1String("*.jpeg") << QLatin1String("*.png")
-            << QLatin1String("*.JPG") << QLatin1String("*.JPEG") << QLatin1String("*.PNG");
-    const QStringList roots = pictureRoots();
-    int seen = 0;
-    for (int r = 0; r < roots.size() && seen < SCAN_FILES_MAX; ++r) {
-        if (!QDir(roots.at(r)).exists())
-            continue;
-        QDirIterator it(roots.at(r), filters, QDir::Files | QDir::Readable, QDirIterator::Subdirectories);
-        while (it.hasNext() && seen < SCAN_FILES_MAX) {
-            const QString p = it.next();
-            ++seen;
-            if (hiddenPath(p))
-                continue;
-            const QFileInfo fi = it.fileInfo();
-            if (fi.size() <= 0)
-                continue;
-            all.append(qMakePair((qint64)fi.lastModified().toTime_t(), p));
+    QStringList roots;
+    const QStringList candidates = pictureRoots();
+    for (int r = 0; r < candidates.size(); ++r)
+        if (QDir(candidates.at(r)).exists())
+            roots.append(candidates.at(r));
+
+    int remaining = SCAN_ENTRIES_MAX;
+    for (int r = 0; r < roots.size(); ++r) {
+        // Reserve a share for each remaining root; unused entries roll forward.
+        int budget = remaining / (roots.size() - r);
+        QStringList dirs;
+        dirs.append(roots.at(r));
+        for (int d = 0; d < dirs.size() && budget > 0; ++d) {
+            QDirIterator it(dirs.at(d), QDir::AllEntries | QDir::Readable |
+                            QDir::NoDotAndDotDot | QDir::NoSymLinks);
+            while (budget > 0 && it.hasNext()) {
+                const QString path = it.next();
+                --budget;
+                --remaining;
+                if (hiddenPath(path))
+                    continue;
+                const QFileInfo fi = it.fileInfo();
+                if (fi.isDir()) {
+                    dirs.append(path);
+                    continue;
+                }
+                const QString suffix = fi.suffix().toLower();
+                if ((suffix == QLatin1String("jpg") || suffix == QLatin1String("jpeg") ||
+                     suffix == QLatin1String("png")) && fi.size() > 0)
+                    all.append(qMakePair((qint64)fi.lastModified().toTime_t(), path));
+            }
         }
     }
     std::stable_sort(all.begin(), all.end(), newerFirst);
@@ -89,6 +103,10 @@ QByteArray preparePhoto(const QString &path, QString *error)
     QSize size = reader.size();
     if (!size.isValid() || size.width() < 1 || size.height() < 1) {
         *error = QLatin1String("Couldn't read that picture.");
+        return QByteArray();
+    }
+    if (format == "png" && (qint64)size.width() * size.height() > PNG_MAX_PIXELS) {
+        *error = QLatin1String("That PNG is too large to open. Choose a smaller picture or a JPEG.");
         return QByteArray();
     }
     if (size.width() > PHOTO_MAX_SIDE || size.height() > PHOTO_MAX_SIDE) {

@@ -14,6 +14,8 @@ Page {
     id: page
     property variant client
     property variant app
+    property string initialTab: ""
+    property bool tabRestored: false
     objectName: "home"
     orientationLock: PageOrientation.LockPortrait
 
@@ -82,7 +84,7 @@ Page {
 
         onCurrentTabChanged: {
             if (!page.client) return;
-            page.client.setSetting("homeTab", page.tabName(currentTab));
+            if (page.tabRestored) page.client.setSetting("homeTab", page.tabName(currentTab));
             // Pings are fetched fresh each time the tab is opened: they are few and change.
             if (currentTab === mentionsTab && page.connected) page.client.loadMentions(false);
         }
@@ -435,7 +437,7 @@ Page {
                         delegate: ListItem {
                             id: stItem
                             width: youCol.width
-                            enabled: page.connected && page.client.signedIn
+                            enabled: page.connected && page.client.signedIn && !page.client.statusPending
                             onClicked: page.client.setStatus(key)
 
                             Rectangle {
@@ -571,5 +573,8 @@ Page {
                                    page.client.loadMentions(false)
     }
 
-    Component.onCompleted: if (page.client) openTab(page.client.setting("homeTab", "dms"))
+    Component.onCompleted: {
+        if (page.client) openTab(initialTab || page.client.setting("homeTab", "dms"));
+        tabRestored = true;
+    }
 }

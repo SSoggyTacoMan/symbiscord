@@ -43,8 +43,15 @@ Both modes have the same features; you pick one in Connection settings.
   toolbar (Back / Options), list rows and menus throughout.
 - **Set your status** (Online, Idle, Do Not Disturb, Invisible) on the You tab. It's saved to your
   account like the official apps do, so it sticks and shows on your other devices too.
-- **Mentions inbox:** your pings from the last week across every server and DM, newest first, grouped
-  by where they were posted. Tap one to open that conversation at that message.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:402760a48a2436d21dc22c914c2a0b896c5fed9fe209df1625ffe6ebf1235ac7 -->
+
+- **Mentions inbox:** Browse the past week's pings from servers and DMs, newest first and grouped
+  by conversation. Tap a ping to open its conversation and jump to the message if it's loaded.
+  In an uncached conversation, older mentions may require scrolling back beyond the initial 50 messages.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **Pinned messages** of the open channel (Options → Pinned messages).
 - **Quick replies** like Discord's Wear OS app: long-press a message → Quick reply… sends a canned
   answer as a reply in one tap; Options → Quick message… sends one on its own.
@@ -89,11 +96,17 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 
 **Direct mode changes two things:**
 
-- **The token is stored on the phone**, in the app's private settings database. The phone has
-  to send it to Discord itself. Custom firmwares with Open4All/InstallServer patches (Reborn
-  included) let other apps and USB file managers read that folder, so anyone with your phone or
-  a malicious app could take your account. Sign out in the app deletes it and signs it out at
-  Discord; if you lose the phone, change your Discord password. The owner accepted this.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d27a709abdd3dc7fb6fec9d5abfac9e8836b00dbd37c1536742231b24d9f4013 -->
+
+- **The phone stores your Discord token** in its private settings database and sends it directly
+  to Discord. On firmware with Open4All/InstallServer patches, including Reborn, other apps and USB
+  file managers can read that folder. Anyone who obtains the token can take over your account.
+  Signing out deletes the local token and attempts to revoke it at Discord, but the app cannot
+  confirm revocation. Change your Discord password if revocation is unconfirmed or you lose the phone.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **The ban risk may be higher.** The phone copies the Discord web client's identify properties
   and headers, but its TLS fingerprint is not a browser's. It signs in from your own connection,
   though, so the "new location" security check is less likely than with a relay on a VPS.
