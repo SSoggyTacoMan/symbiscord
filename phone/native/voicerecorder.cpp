@@ -58,7 +58,8 @@ void VoiceRecorder::start()
     m_ms = 0;
 
     // Best format the phone offers. Names differ between backends, so match loosely.
-    const QStringList codecs = m_source->supportedAudioCodecs();
+    // QtMobility 1.1 lists codecs on the recorder, not on the capture source.
+    const QStringList codecs = m_recorder->supportedAudioCodecs();
     const QStringList containers = m_recorder->supportedContainers();
     QString codec, container, ext;
     if (has(codecs, "aac") && (has(containers, "mp4") || has(containers, "m4a"))) {
