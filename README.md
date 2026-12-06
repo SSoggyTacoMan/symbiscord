@@ -36,8 +36,14 @@ Both modes have the same features; you pick one in Connection settings.
 
 ## What v1 does
 
-- Signs in as **your own account** by QR code (like Discord-WearOS): your DMs, group DMs and every server you're in.
-  In relay mode the token stays on the relay and the phone never sees it (direct mode: see below).
+- **Install and go.** The first launch checks what works on this phone: if it can reach Discord
+  itself (TLS 1.2 firmware such as Reborn) it picks **direct** mode, otherwise your **relay**
+  (its address is built in, `phone/qml/js/config.js`; you only type its key). Both stay selectable.
+- Signs in as **your own account** three ways, like Discord-WearOS: scan a **QR code** with the
+  Discord app, type or paste a **token** on the phone, or sign in **from a computer**: the phone
+  shows `http://<its WLAN address>:8686/<code>`, you open that on a computer and paste the token.
+  Your DMs, group DMs and every server you're in. In relay mode the token is kept on the relay and
+  never stored on the phone (direct mode: see below).
 - Laid out like Discord's mobile app: **DMs**, **Servers**, **Mentions** and **You** tabs on the home
   screen; a server opens its channel list, a channel or DM the conversation. Belle's own status bar,
   toolbar (Back / Options), list rows and menus throughout.
@@ -55,6 +61,14 @@ Both modes have the same features; you pick one in Connection settings.
 - **Pinned messages** of the open channel (Options → Pinned messages).
 - **Quick replies** like Discord's Wear OS app: long-press a message → Quick reply… sends a canned
   answer as a reply in one tap; Options → Quick message… sends one on its own.
+- **Voice messages, both ways.** They show with Discord's waveform and play in the app (the relay
+  turns Discord's Opus into MP3, which the N8 can play). **Voice** (shown when the message box is
+  empty) records; Send makes it a real Discord voice message. Direct mode can't encode or decode
+  Opus: it sends your recording as an audio file and plays only plain audio files.
+- **GIFs:** Tenor/Giphy GIFs and `.gif` attachments show a still; tap it to play (one at a time).
+  `+` → GIF searches Discord's own GIF picker (trending first); tap to send, hold to preview.
+- **Autocomplete** while typing: `@na` offers people in the conversation, `:fi` offers emoji names.
+- Small animations: new messages slide in, typing dots, badges pop on a new ping, a pulsing record dot.
 - **Send photos:** `+` next to the message box picks a picture from the phone; it's shrunk to at most
   1280 px / 900 KB and re-encoded on the phone, so no EXIF (camera model, location) ever leaves it.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
@@ -71,7 +85,7 @@ Both modes have the same features; you pick one in Connection settings.
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
-Not in v1: files other than photos, threads/forums, voice (never), Belle notification-shade
+Not in v1: files other than photos and recordings, threads/forums, voice *calls* (never), Belle notification-shade
 entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
 
 ## Ban risk and Terms of Service: read this
@@ -88,7 +102,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 - **Behave like a person.** The relay only does what you do on the phone: no automation, a send rate
   limit, and `@everyone`/role pings are blocked from the phone.
 - **Media uploads get accounts flagged.** The Discord-WearOS author ran into this. Symbiscord
-  can send photos because the owner asked for it, knowing this. It only ever uploads a photo you
+  can send photos and voice messages because the owner asked for it, knowing this. It only ever uploads a photo or recording you
   picked and sent yourself, one at a time and rate-limited like messages. If you want the lowest
   risk, don't send photos.
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
@@ -147,11 +161,11 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | Milestone | State |
 |---|---|
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
-| M1 read + live | Done: relay is tested end to end (39 tests, incl. QR sign-in against a fake gateway); QML written, untested on hardware |
+| M1 read + live | Done: relay is tested end to end (65 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 55 Node tests incl. render and emoji parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 65 Node tests incl. render, emoji, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).
