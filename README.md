@@ -68,7 +68,8 @@ Both modes have the same features; you pick one in Connection settings.
   Opus: it sends your recording as an audio file and plays only plain audio files.
 - **GIFs:** Tenor/Giphy GIFs and `.gif` attachments show a still; tap it to play (one at a time).
   `+` → GIF searches Discord's own GIF picker (trending first); tap to send, hold to preview.
-- **Autocomplete** while typing: `@na` offers people in the conversation, `:fi` offers emoji names.
+- **Autocomplete** while typing: `@na` offers people in the conversation, `#ge` this server's
+  channels (sent as a real channel link), `:fi` offers emoji names.
 - Small animations: new messages slide in, typing dots, badges pop on a new ping, a pulsing record dot.
 - **Send photos:** `+` next to the message box picks a picture from the phone; it's shrunk to at most
   1280 px / 900 KB and re-encoded on the phone, so no EXIF (camera model, location) ever leaves it.

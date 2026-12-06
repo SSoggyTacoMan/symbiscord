@@ -412,7 +412,8 @@ Page {
         onChannelOpened: if (recorder.recording) recorder.cancel()
     }
 
-    // ---- autocomplete: "@na" offers people who spoke here, ":fi" offers emoji names.
+    // ---- autocomplete: "@na" offers people who spoke here, "#ge" this server's channels,
+    // ":fi" emoji names.
     ListModel { id: suggestModel }       // {label, fill}
     property int suggestStart: -1
     property variant emojiNames: []      // filled on first use from emoji.js
@@ -427,6 +428,32 @@ Page {
             else if (query.length > 1 && n.indexOf(query) > 0) contains.push(people[i]);
         }
         return starts.concat(contains).slice(0, max);
+    }
+
+    // Which channels to offer for "#query". `channels` is [{id, name}] in the server's
+    // own sidebar order; returns at most `max`. Default: names that start with the query,
+    // then names that contain it (from two letters on), each kept in sidebar order.
+    function rankChannels(channels, query, max) {
+        var starts = [], contains = [];
+        for (var i = 0; i < channels.length; i++) {
+            var n = channels[i].name.toLowerCase();
+            if (n.indexOf(query) === 0) starts.push(channels[i]);
+            else if (query.length > 1 && n.indexOf(query) > 0) contains.push(channels[i]);
+        }
+        return starts.concat(contains).slice(0, max);
+    }
+
+    // Text channels of the open server, as the sidebar lists them. Empty in DMs:
+    // channelModel then still holds the last server's channels, which can't be linked here.
+    function serverChannels() {
+        var out = [];
+        if (client.currentChannelPrefix !== "#") return out;
+        var model = client.channelModel;
+        for (var i = 0; i < model.count; i++) {
+            var c = model.get(i);
+            if (c.prefix === "#" && /^\d{1,20}$/.test(c.cid)) out.push({ id: c.cid, name: c.name });
+        }
+        return out;
     }
 
     function recentPeople() {
@@ -446,7 +473,7 @@ Page {
         suggestStart = -1;
         if (!client || recorder.recording) return;
         var before = composer.text.substring(0, composer.cursorPosition);
-        var m = /(^|\s)([@:])([^\s@:]{0,32})$/.exec(before);
+        var m = /(^|\s)([@#:])([^\s@#:]{0,32})$/.exec(before);
         if (!m) return;
         var q = m[3].toLowerCase();
         var i;
@@ -459,6 +486,11 @@ Page {
                            : "@" + p.name.replace(/\s/g, "") + " ";
                 suggestModel.append({ label: "@" + p.name, fill: insert });
             }
+        } else if (m[2] === "#") {
+            // Discord links a channel only by its raw <#id>; a typed "#name" stays plain text.
+            var chans = rankChannels(serverChannels(), q, 6);
+            for (i = 0; i < chans.length; i++)
+                suggestModel.append({ label: "#" + chans[i].name, fill: "<#" + chans[i].id + "> " });
         } else {
             if (q.length < 2) return;
             if (emojiNames.length === 0) {

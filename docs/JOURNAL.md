@@ -3,6 +3,14 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — `#channel` autocomplete
+
+- Typing `#ge` in a server channel offers that server's text channels as chips; a tap inserts
+  `<#id>`, because Discord only links a channel by its raw mention (a typed `#general` stays text).
+  Not offered in DMs. Phone-only: both modes already render `<#id>`, so the protocol is unchanged.
+- New decision point `ChatPage.rankChannels` (default: prefix matches, then contains, sidebar order).
+- **Unverified:** QML only, needs the CI `.sis` build and the N8.
+
 ## 2026-12-06 — "Discord mobile lite": sign-in, GIFs, voice, composer
 
 Goal from the owner: install the app, it finds the relay or direct mode by itself, sign in

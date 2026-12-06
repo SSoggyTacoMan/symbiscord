@@ -24,7 +24,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Files other than photos and recordings**: show any attachment with name and size; download
   to `E:\Downloads` through the relay.
 - **Replies that jump**: tap a reply line to scroll to the original message, loading history if needed.
-- **`#channel` autocomplete** in the composer (people and emoji exist already).
 - **Custom server emoji and stickers** as small images instead of `:name:` text.
 - **Profiles**: tap an avatar for name, status, roles and "Message" for a DM.
 - **Search** within a channel (relay-side, using Discord's search endpoint, rate-limited).
@@ -52,4 +51,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - `SetupPage.chooseMode(found)`: which mode the first launch picks when both work (default: direct).
 - `ChatPage.rankPeople(people, query, max)`: how `@` suggestions are ordered (default: names that
   start with what you typed, then names that contain it; most recent speaker first within each).
+- `ChatPage.rankChannels(channels, query, max)`: how `#` suggestions are ordered (default: names
+  that start with what you typed, then names that contain it; sidebar order within each).
 - Whether photo and voice uploads stay on by default, given the account-flagging risk the README describes.
