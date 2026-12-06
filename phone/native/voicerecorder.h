@@ -10,9 +10,10 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
-// The real headers, not forward declarations: the Qt SDK's Symbian QtMobility declares
-// these classes outside the QtMobility namespace, so a forward declaration inside
-// QTM_BEGIN_NAMESPACE made a second, clashing class. The headers know where they live.
+// The real headers, and plain class names: the Qt SDK's Symbian QtMobility (pinned in CI)
+// declares these classes in the global namespace even though its QTM_ macros name
+// QtMobility. So no QTM_BEGIN_NAMESPACE / QTM_PREPEND_NAMESPACE / QTM_USE_NAMESPACE here or
+// in the .cpp: each of them broke the build.
 #include <qaudiocapturesource.h>
 #include <qmediarecorder.h>
 
@@ -47,8 +48,8 @@ private slots:
 
 private:
     void setup();
-    QTM_PREPEND_NAMESPACE(QAudioCaptureSource) *m_source;
-    QTM_PREPEND_NAMESPACE(QMediaRecorder) *m_recorder;
+    QAudioCaptureSource *m_source;
+    QMediaRecorder *m_recorder;
     QTimer *m_limit;
     QString m_path;
     QString m_error;

@@ -7,8 +7,9 @@ meaningful batch of work; keep it short and say what is still unverified.
 
 - The first push build on `main` (after PR #2) failed in `native/voicerecorder.cpp`: the header
   forward-declared `QAudioCaptureSource` / `QMediaRecorder` inside `QTM_BEGIN_NAMESPACE`, but the
-  Qt SDK's Symbian QtMobility declares them in the global namespace, so the names clashed. The
-  header now includes the real QtMobility headers. This was the first compile of the voice code.
+  Qt SDK's Symbian QtMobility declares them in the global namespace, so the names clashed. Its
+  `QTM_` macros still say `QtMobility`, so the code now uses plain class names and no `QTM_` macro
+  (the second try, with `QTM_PREPEND_NAMESPACE`, failed in `main.cpp`). First compile of the voice code.
 
 ## 2026-12-06 — Releases from main
 

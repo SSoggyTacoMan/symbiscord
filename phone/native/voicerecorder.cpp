@@ -7,8 +7,6 @@
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
 
-QTM_USE_NAMESPACE
-
 static const int MAX_RECORDING_MS = 5 * 60 * 1000;   // the relay converts at most 5 minutes
 
 VoiceRecorder::VoiceRecorder(QObject *parent)
