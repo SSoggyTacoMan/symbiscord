@@ -27,5 +27,7 @@
         <file>qml/js/pending.js</file>
         <file>qml/js/config.js</file>
         <file>qml/sounds/ping.wav</file>
+        <file>qml/icons/reply.png</file>
+        <file>qml/icons/edit.png</file>
     </qresource>
 </RCC>

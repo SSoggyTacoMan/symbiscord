@@ -84,7 +84,9 @@ Both modes have the same features; you pick one in Connection settings.
 - Tap the `↳` line of a reply to jump to the original message; older history loads (up to 200
   messages back) if it isn't on screen yet.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
-- Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
+- **Swipe a message** right-to-left to reply to it, like Discord's app; swipe much further on your
+  own message to edit it (a blurple arrow, then a grey pencil, shows which you'll get). Swipe
+  left-to-right to go back. Tap `‹ ›` in the header to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
@@ -145,8 +147,9 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
    letter avatars. QML 1.1 has no cheap circular clip, so the relay does it once and the phone just blits.
 6. **Server list instead of an icon rail/grid.** At 360 px, a list with 48 px icons keeps names and
    counts readable and scales to many servers.
-7. **Swipe = rubber-band overscroll + header arrows.** A full horizontal pager of chat lists would hold
-   several message lists in memory. Overscroll gives the same gesture for one list's cost.
+7. **Swipe = rubber-band overscroll.** A horizontal pager or a draggable item per row would cost
+   memory and touch handling on every row. One overscroll `Flickable` reads the pull, and only the
+   touched row binds to it and slides; one icon at page level fills the gap.
 8. **PyS60 is a pipe test, not a prototype UI.** QML's XHR proved enough to build the real client
    directly. The PyS60 script still gives the "prove the pipe in 2 minutes" moment without the SDK.
 9. **Read markers live on the relay** and follow Discord's own read state, so the phone gets instant

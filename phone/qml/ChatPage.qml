@@ -1,5 +1,6 @@
 // The conversation. Header (channel, typing), virtualized message list,
-// composer. Swipe left/right to hop channels; long-press a message for actions.
+// composer. Swipe a message left to reply (further on your own: edit), right to go back;
+// long-press a message for actions.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import Symbiscord 1.0
@@ -71,13 +72,7 @@ Page {
             MenuItem {
                 text: "Reply"
                 visible: msgMenu.sendState === "" && !msgMenu.systemMsg
-                onClicked: {
-                    if (page.editMid !== "") page.endEdit();
-                    page.replyTo = msgMenu.mid;
-                    page.replyAuthor = msgMenu.author;
-                    page.replyText = msgMenu.body;
-                    composer.forceActiveFocus();
-                }
+                onClicked: page.startReply(msgMenu.mid, msgMenu.author, msgMenu.body)
             }
             MenuItem {
                 text: "Quick reply…"
@@ -256,6 +251,14 @@ Page {
             if (page.editMid === mid) page.endEdit();
             page.client.deleteMessage(cid, mid);
         }
+    }
+
+    function startReply(mid, author, body) {
+        if (editMid !== "") endEdit();
+        replyTo = mid;
+        replyAuthor = author;
+        replyText = body;
+        composer.forceActiveFocus();
     }
 
     // ---- editing your own message in the composer
@@ -713,7 +716,47 @@ Page {
         z: 3
     }
 
-    // ---- messages (inside a horizontal rubber-band Flickable for channel swipes) ----
+    // ---- swipe gestures, like Discord's app. Pull a message right-to-left: a short pull
+    // replies to it, a much longer one edits it (your own messages only). Left-to-right goes
+    // back. Distances are in contentX, which moves half as far as the finger in Qt 4's
+    // overshoot: 40 is about 80 px of finger travel, 110 about 220 px of the 360 px screen.
+    property int swipeReplyAt: 40
+    property int swipeEditAt: 110
+    property int swipeBackAt: 70
+    property int swipeIndex: -1         // the row the finger went down on
+    property bool swipeCanReply: false
+    property bool swipeCanEdit: false
+    property int swipeZone: 0           // 0 nothing, 1 reply, 2 edit, -1 back: for the hint and a tick
+    property real swipeRowY: 0          // the touched row, in swiper coordinates (for the icon)
+    property real swipeRowH: 0
+
+    function swipeTouched(i, y, h) {
+        swipeRowY = y;
+        swipeRowH = h;
+        var m = client ? client.messageModel.get(i) : null;
+        swipeIndex = m ? i : -1;
+        swipeCanReply = !!m && m.sendState === "" && !m.isSystem && /^\d{1,20}$/.test(m.mid);
+        swipeCanEdit = swipeCanReply && m.mine && m.raw !== "";
+    }
+
+    function zoneFor(p) {
+        if (p <= -swipeBackAt) return -1;
+        if (swipeCanEdit && p >= swipeEditAt) return 2;
+        if (swipeCanReply && p >= swipeReplyAt) return 1;
+        return 0;
+    }
+
+    function finishSwipe(p) {
+        var zone = zoneFor(p);
+        swipeZone = 0;
+        if (zone === -1) { saveDraft(); pageStack.pop(); return; }
+        if (zone === 0 || !client || swipeIndex < 0 || swipeIndex >= client.messageModel.count) return;
+        var m = client.messageModel.get(swipeIndex);
+        if (zone === 2) startEdit(m.mid, m.raw);
+        else startReply(m.mid, m.author, m.body);
+    }
+
+    // ---- messages (inside a horizontal rubber-band Flickable for the swipes above) ----
     Flickable {
         id: swiper
         anchors.top: header.bottom
@@ -726,17 +769,28 @@ Page {
         clip: true
         // Remember the furthest sideways pull, decide when the gesture ends.
         // (Uses only Qt Quick 1.0 Flickable API, so it works on every Belle Qt.)
+        // A tick each time the pull reaches a further zone, so reply and edit feel distinct.
         property real pull: 0
-        onContentXChanged: if (Math.abs(contentX) > Math.abs(pull)) pull = contentX
+        onContentXChanged: {
+            if (Math.abs(contentX) <= Math.abs(pull)) return;
+            pull = contentX;
+            var z = page.zoneFor(pull);
+            if (z === page.swipeZone) return;
+            page.swipeZone = z;
+            if (z === 2) page.app.buzz();   // edit: a stronger buzz than reply's tick
+            else page.app.tap();
+        }
         onMovementEnded: {
             var p = pull;
             pull = 0;
-            if (p < -70) page.hop(-1);
-            else if (p > 70) page.hop(1);
+            page.finishSwipe(p);
         }
 
         ListView {
             id: list
+            // Right-to-left the list stays put and only the touched row slides (see the
+            // delegate's slide); left-to-right the whole chat follows the finger, going back.
+            x: Math.max(0, swiper.contentX)
             width: swiper.width
             height: swiper.height
             model: page.client ? page.client.messageModel : null
@@ -746,6 +800,10 @@ Page {
                 client: page.client
                 onLongPressed: page.openMenu(index)
                 onReplyTapped: page.jumpToMessage(replyId)
+                onTouched: page.swipeTouched(index, mapToItem(swiper, 0, 0).y, height)
+                // Only the touched row reads contentX, so only it re-evaluates while swiping.
+                // contentX moves half as far as the finger in the overshoot: x2 follows the finger.
+                slide: index === page.swipeIndex ? Math.max(0, swiper.contentX) * 2 : 0
             }
             header: Item {
                 width: list.width
@@ -774,24 +832,40 @@ Page {
         }
     }
 
-    // Swipe hints that fade in as you pull sideways.
+    // Swipe hints that fade in as you pull sideways and say what letting go will do.
     Text {
-        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+        textFormat: Text.PlainText
         anchors.verticalCenter: swiper.verticalCenter
         x: 12
-        opacity: Math.min(1, -swiper.contentX / 80)
-        visible: opacity > 0 && page.client && page.client.neighbor(-1) !== ""
-        text: "‹ prev"
-        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
+        opacity: Math.min(1, -swiper.contentX / page.swipeBackAt)
+        visible: opacity > 0
+        text: "‹ Back"
+        color: page.swipeZone === -1 ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
+        font.pixelSize: T.fontSmall; font.bold: true
     }
-    Text {
-        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-        anchors.verticalCenter: swiper.verticalCenter
-        anchors.right: parent.right; anchors.rightMargin: 12
-        opacity: Math.min(1, swiper.contentX / 80)
-        visible: opacity > 0 && page.client && page.client.neighbor(1) !== ""
-        text: "next ›"
-        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
+    // In the gap the swiped row leaves: a round icon, like Discord's app. Dim until letting
+    // go would do something, blurple with an arrow for Reply, light grey with a pencil for Edit.
+    Item {
+        id: swipeGap
+        property real slide: Math.max(0, swiper.contentX) * 2
+        visible: slide > 4 && page.swipeCanReply
+        anchors.right: parent.right
+        y: swiper.y + page.swipeRowY
+        width: slide
+        height: page.swipeRowH
+        Rectangle {
+            width: 48; height: 48; radius: 24
+            // Centred in the gap, near the top of a tall message.
+            x: Math.max(swipeGap.width - 56, (swipeGap.width - width) / 2)
+            y: Math.min(swipeGap.height / 2, 40) - height / 2
+            scale: Math.min(1, 0.4 + swipeGap.slide / (page.swipeReplyAt * 2) * 0.6)
+            color: page.swipeZone === 2 ? T.swipeEdit : page.swipeZone === 1 ? T.accent : T.swipeIdle
+            Image {
+                anchors.centerIn: parent
+                source: page.swipeZone === 2 ? "icons/edit.png" : "icons/reply.png"
+                sourceSize.width: 32; sourceSize.height: 32
+            }
+        }
     }
 
     Skeleton {

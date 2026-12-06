@@ -3,6 +3,18 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — Swipe to reply, edit, go back
+
+- The owner's design, after Discord's app: pull a message right-to-left a little to reply, much
+  further (your own message) to edit; left-to-right goes back to the channel list. Only the touched
+  row slides, and the gap shows a round icon: dim, then blurple with an arrow (Reply), then light
+  grey with a pencil (Edit). Each zone gives a tick, Edit a stronger buzz.
+- Swiping no longer hops channels; the header's `‹ ›` arrows still do.
+- Built on the existing overscroll `Flickable`: the list cancels its sideways movement and only
+  the touched row binds to `contentX`, so other rows don't re-evaluate per frame. The two icons are
+  32 px PNGs drawn with Pillow (`qml/icons/`), since Belle has no reply or pencil icon.
+- **Unverified:** QML only; the distances and the half-speed overshoot need the N8.
+
 ## 2026-12-06 — Replies that jump
 
 - Tap the `↳ name: text` line of a reply to centre the original. If it isn't loaded, the chat
