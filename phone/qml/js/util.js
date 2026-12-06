@@ -52,6 +52,13 @@ function fileUrl(path) {
     return "file:///" + encodeURIComponent(path).replace(/%2F/gi, "/").replace(/%3A/gi, ":");
 }
 
+// 75 -> "1:15"
+function duration(secs) {
+    secs = Math.max(0, Math.floor(secs || 0));
+    var s = secs % 60;
+    return Math.floor(secs / 60) + ":" + (s < 10 ? "0" : "") + s;
+}
+
 function nonce() {
     return "p" + new Date().getTime() + "" + Math.floor(Math.random() * 1000000);
 }
@@ -76,8 +83,10 @@ function dayBreak(prev, cur) {
 function toItem(m) {
     var att = (m.attachments && m.attachments.length) ? m.attachments[0] : null;
     var emb = (m.embeds && m.embeds.length) ? m.embeds[0] : null;
+    var gif = m.gif || null;   // {src (animated), thumb (still), w, h}
+    var voice = m.voice || null; // {src, secs, wave, opus}
     var label = "";
-    if (att && !att.thumb) label = att.name + " (" + humanSize(att.size) + ")";
+    if (att && !att.thumb && !voice) label = att.name + " (" + humanSize(att.size) + ")";
     if (m.attachments && m.attachments.length > 1) {
         label = (label ? label + " " : "") + "+" + (m.attachments.length - (att.thumb ? 1 : 0)) + " more";
     }
@@ -99,9 +108,15 @@ function toItem(m) {
         isSystem: !!m.system,
         replyAuthor: m.reply ? m.reply.author : "",
         replyText: m.reply ? m.reply.text : "",
-        thumb: (att && att.thumb) ? att.thumb : "",
-        thumbW: (att && att.w) ? att.w : 0,
-        thumbH: (att && att.h) ? att.h : 0,
+        thumb: (att && att.thumb) ? att.thumb : (gif && gif.thumb ? gif.thumb : ""),
+        thumbW: (att && att.thumb) ? (att.w || 0) : (gif && gif.w ? gif.w : 0),
+        thumbH: (att && att.thumb) ? (att.h || 0) : (gif && gif.h ? gif.h : 0),
+        gif: gif && gif.src ? gif.src : "",     // tap the still to animate it
+        voice: voice && voice.src ? voice.src : "",
+        voiceSecs: voice ? (voice.secs | 0) : 0,
+        voiceWave: voice && voice.wave ? voice.wave : "",
+        voiceOpus: !!(voice && voice.opus),
+        voiceLocal: "",                         // your recording while it's being sent
         attachLabel: label,
         embedTitle: emb && emb.title ? emb.title : "",
         embedText: emb && emb.text ? emb.text : "",

@@ -1,9 +1,14 @@
-// Sign in to Discord by QR code. Relay mode: the relay talks to Discord; this page only
-// shows the code the relay made and polls how it's going, and the token never reaches
-// the phone. Direct mode: the same, answered by the in-app relay (DirectBackend.qml),
-// which keeps the token on the phone; a typed token is the fallback there.
+// Sign in to Discord, three ways (tabs at the top):
+//  * QR code, scanned with the Discord app on another phone (Discord's remote auth).
+//  * Token typed or pasted on this phone.
+//  * From a computer, like Discord's Wear OS app: this phone serves a one-field page on
+//    the WLAN (native/pairserver.cpp); the token pasted there comes back here.
+// Relay mode: the relay talks to Discord and keeps the token; a typed token passes
+// through to it once and is not kept on the phone. Direct mode: answered by the in-app
+// relay (DirectBackend.qml), which keeps the token on the phone.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
+import Symbiscord 1.0
 import "js/theme.js" as T
 
 Page {
@@ -15,7 +20,8 @@ Page {
 
     property string qrState: "starting"   // the relay's QR state: [preparing|]starting|qr|scanned|done|expired|cancelled|failed
     property bool direct: client ? client.direct : false
-    property bool showToken: false
+    property string method: "qr"         // qr | token | pc
+    property bool showToken: method !== "qr"   // a typed token (here or from a computer) is the active sign-in
     property string tokenError: ""
     property int serial: 0
     property string scannedBy: ""
@@ -26,7 +32,42 @@ Page {
     property bool tokenPending: false    // a typed token was accepted; Discord may still refuse it
     property bool gone: false
 
-    Component.onDestruction: page.gone = true
+    Component.onDestruction: { page.gone = true; pair.stop(); }
+
+    PairServer {
+        id: pair
+        onTokenReceived: page.useToken(token)
+    }
+
+    function pick(m) {
+        if (page.signingIn) return;
+        page.tokenError = "";
+        page.method = m;
+        if (m === "pc") pair.start(); else pair.stop();
+        if (m === "qr") { page.autoRenewals = 0; page.renew(); }
+        if (m === "token") tokenField.forceActiveFocus();
+    }
+
+    // A token from the field or from the computer page. cb-free: the page shows the outcome.
+    function useToken(tk) {
+        if (page.signingIn || page.gone) return;
+        page.tokenError = "";
+        page.signingIn = true;
+        page.client.signInWithToken(tk, function (ok, why) {
+            if (page.gone) return;
+            page.signingIn = false;
+            if (ok) {
+                tokenField.text = "";
+                pair.stop();
+                page.tokenPending = true;
+                page.qrState = "done";
+                page.client.start();
+            } else {
+                page.tokenError = why;
+                if (page.method === "pc") pair.start();   // a fresh page for another try
+            }
+        });
+    }
 
     // A sign-in that ends without an account (Discord refused the token) asks for the
     // login page again. We may still be on it with the poll stopped at "done": pick the
@@ -44,8 +85,9 @@ Page {
     Menu {
         id: menu
         content: MenuLayout {
-            MenuItem { text: "New QR code"; onClicked: page.renew() }
-            MenuItem { text: "Sign in with a token"; visible: page.direct; onClicked: { page.tokenError = ""; page.showToken = true; } }
+            MenuItem { text: "New QR code"; onClicked: page.pick("qr") }
+            MenuItem { text: "Sign in with a token"; onClicked: page.pick("token") }
+            MenuItem { text: "Sign in from a computer"; onClicked: page.pick("pc") }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
             MenuItem { text: "Exit"; onClicked: Qt.quit() }
         }
@@ -66,7 +108,8 @@ Page {
         expiresIn = q.expires_in || 0;
         if (page.tokenPending && qrState === "failed") {
             page.tokenPending = false;
-            page.showToken = true;         // the form the user was using, with the reason
+            if (page.method === "qr") page.method = "token";   // the form the user was using, with the reason
+            else if (page.method === "pc") pair.start();       // a fresh page for another try
             page.tokenError = error !== "" ? error : "Discord refused that token.";
             return;
         }
@@ -83,7 +126,8 @@ Page {
             error = "Direct mode didn't start: this build's in-app relay failed to load. Use relay mode in Connection settings.";
             return;
         }
-        showToken = false;                 // a fresh QR is now the active sign-in method
+        method = "qr";                     // a fresh QR is now the active sign-in method
+        pair.stop();
         tokenPending = false;
         qrState = "starting";
         client.startQr(apply);
@@ -148,11 +192,18 @@ Page {
             width: parent.width - 2 * platformStyle.paddingLarge
             spacing: platformStyle.paddingLarge
 
+            ButtonRow {
+                width: parent.width
+                Button { text: "QR code"; height: T.touch; checked: page.method === "qr"; enabled: !page.signingIn; onClicked: page.pick("qr") }
+                Button { text: "Token"; height: T.touch; checked: page.method === "token"; enabled: !page.signingIn; onClicked: page.pick("token") }
+                Button { text: "Computer"; height: T.touch; checked: page.method === "pc"; enabled: !page.signingIn; onClicked: page.pick("pc") }
+            }
+
             // The code itself: black on white with a quiet zone, shown 1:1 (no scaling).
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 300; height: 300
-                visible: !(page.direct && page.showToken)
+                visible: page.method === "qr"
                          && page.qrState !== "failed" && page.qrState !== "expired" && page.qrState !== "cancelled"
                 color: page.qrState === "qr" ? "white" : T.bgRaised
                 Image {
@@ -185,7 +236,7 @@ Page {
 
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-                visible: !(page.direct && page.showToken)
+                visible: page.method === "qr" || page.qrState === "done"
                 width: parent.width
                 wrapMode: Text.Wrap
                 color: page.qrState === "failed" ? T.red : platformStyle.colorNormalLight
@@ -201,7 +252,7 @@ Page {
             }
             Text {
                 textFormat: Text.PlainText
-                visible: page.qrState === "qr" && page.expiresIn > 0
+                visible: page.method === "qr" && page.qrState === "qr" && page.expiresIn > 0
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: "Code expires in " + (page.expiresIn >= 60
@@ -213,29 +264,22 @@ Page {
 
             Button {
                 width: parent.width
-                visible: (page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed")
-                         && !(page.client && page.client.directBroken)
-                text: "New QR code"
-                onClicked: { page.autoRenewals = 0; page.renew(); }
-            }
-            Button {
-                width: parent.width
-                visible: page.direct && !page.showToken
+                visible: page.method === "qr"
                          && (page.qrState === "expired" || page.qrState === "cancelled" || page.qrState === "failed")
                          && !(page.client && page.client.directBroken)
-                text: "Sign in with a token"
-                onClicked: { page.tokenError = ""; page.showToken = true; tokenField.forceActiveFocus(); }
+                text: "New QR code"
+                onClicked: page.pick("qr")
             }
             Button {
                 width: parent.width
-                visible: page.qrState === "failed"
+                visible: page.method === "qr" && page.qrState === "failed"
                 text: "Connection settings"
                 onClicked: page.app.openSetup(false)
             }
 
-            // Direct mode's fallback when the QR route fails (a captcha, no second phone).
+            // A token typed or pasted on this phone.
             Column {
-                visible: page.direct && page.showToken
+                visible: page.method === "token" && page.qrState !== "done"
                 width: parent.width
                 spacing: platformStyle.paddingMedium
                 TextField {
@@ -251,22 +295,7 @@ Page {
                     height: T.touch
                     text: page.signingIn ? "Signing in…" : "Sign in"
                     enabled: !page.signingIn && tokenField.text !== ""
-                    onClicked: {
-                        page.tokenError = "";
-                        page.signingIn = true;
-                        page.client.signInWithToken(tokenField.text, function (ok, why) {
-                            if (page.gone) return;
-                            page.signingIn = false;
-                            if (ok) {
-                                tokenField.text = "";
-                                page.tokenPending = true;
-                                page.qrState = "done";
-                                page.client.start();
-                            } else {
-                                page.tokenError = why;
-                            }
-                        });
-                    }
+                    onClicked: page.useToken(tokenField.text)
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -277,12 +306,66 @@ Page {
                     font.pixelSize: platformStyle.fontSizeSmall
                     text: page.tokenError
                 }
+            }
+
+            // From a computer (or another phone) on the same WLAN.
+            Column {
+                visible: page.method === "pc" && page.qrState !== "done"
+                width: parent.width
+                spacing: platformStyle.paddingMedium
+                Text {
+                    textFormat: Text.PlainText
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    color: platformStyle.colorNormalLight
+                    font.pixelSize: platformStyle.fontSizeMedium
+                    text: pair.running ? "On a computer on the same WLAN, open:" : pair.error
+                }
+                Rectangle {
+                    visible: pair.running
+                    width: parent.width
+                    height: pairUrl.height + 24
+                    radius: 6
+                    color: T.bgRaised
+                    Text {
+                        id: pairUrl
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        width: parent.width - 16
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WrapAnywhere
+                        text: pair.url
+                        color: "white"
+                        font.pixelSize: platformStyle.fontSizeLarge
+                        font.bold: true
+                    }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    visible: pair.running
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    color: platformStyle.colorNormalMid
+                    font.pixelSize: platformStyle.fontSizeSmall
+                    text: page.signingIn ? "Got it. Signing in…"
+                          : "Paste your Discord token there and press Send. Keep this screen open. The page closes after 10 minutes."
+                }
+                BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: visible; visible: page.signingIn }
                 Button {
                     width: parent.width
-                    text: "Use a QR code instead"
-                    enabled: !page.signingIn
-                    onClicked: { page.autoRenewals = 0; page.renew(); }
+                    visible: !pair.running && !page.signingIn
+                    text: "Open the page again"
+                    onClicked: page.pick("pc")
                 }
+            }
+            Text {
+                textFormat: Text.PlainText
+                visible: page.method === "pc" && page.tokenError !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: T.red
+                font.pixelSize: platformStyle.fontSizeSmall
+                text: page.tokenError
             }
 
             Rectangle { width: parent.width; height: 1; color: T.line }
@@ -295,11 +378,10 @@ Page {
                 font.pixelSize: platformStyle.fontSizeSmall
                 text: page.direct
                     ? "This signs in as your own account, which breaks Discord's rules: the account can be banned. "
-                      + "In direct mode your token is stored on this phone; Sign out removes it and signs it out at Discord.\n\n"
-                      + "No other phone to scan with? Options, Sign in with a token."
+                      + "In direct mode your token is stored on this phone; Sign out removes it and signs it out at Discord."
                     : "This signs in as your own account, which breaks Discord's rules: the account can be banned. "
-                      + "Your token stays on your relay and is never stored on this phone.\n\n"
-                      + "No other phone to scan with? On the server run:  symrelay --set-token"
+                      + "Your token is kept on your relay, never on this phone. A token you type here is sent to the relay once.\n\n"
+                      + "No QR scanner, keyboard or computer at hand? On the server run:  symrelay --set-token"
             }
         }
     }

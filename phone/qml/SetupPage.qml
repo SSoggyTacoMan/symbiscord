@@ -3,6 +3,7 @@
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import "js/theme.js" as T
+import "js/config.js" as C
 
 Page {
     id: page
@@ -15,9 +16,35 @@ Page {
     property string choice: client && client.direct ? "direct" : "relay"
     property bool modeChanged: false
     property bool gone: false
+    property bool probing: false
+    property string probeNote: ""
 
     orientationLock: PageOrientation.LockPortrait
     Component.onDestruction: page.gone = true
+
+    // Which way in to pre-select after the first-run probe. found = { direct, relay }:
+    // direct = this phone reached discord.com itself (TLS 1.2 firmware such as Reborn),
+    // relay = the built-in relay address answered. Both stay selectable either way.
+    function chooseMode(found) {
+        if (found.direct) return "direct";   // no server, no key to type
+        return "relay";                      // stock Belle: only the relay can reach Discord
+    }
+
+    // First launch: find out what works instead of asking the user to know.
+    Component.onCompleted: {
+        if (!page.firstRun || !page.client || page.client.configured) return;
+        page.probing = true;
+        page.client.probe(function (found) {
+            if (page.gone) return;
+            page.probing = false;
+            page.choice = page.chooseMode(found);
+            page.probeNote = found.direct && found.relay ? "Both work on this phone: direct needs no server, the relay keeps your token off the phone."
+                : found.direct ? "This phone can reach Discord itself."
+                : found.relay ? "This phone can't reach Discord itself, but your relay answered. Enter its key."
+                : "Couldn't reach Discord or the relay. Check the WLAN or mobile data, then pick one.";
+            if (page.choice === "relay") keyField.forceActiveFocus();
+        });
+    }
 
     // Start using the saved settings right away: the page may be popped during the
     // short "Connected…" pause, and a deferred reconnect would be lost with it.
@@ -57,6 +84,27 @@ Page {
                 color: platformStyle.colorNormalLight
                 font.pixelSize: 30
                 font.bold: true
+            }
+            Row {
+                visible: page.probing
+                spacing: 12
+                BusyIndicator { width: 32; height: 32; running: page.probing }
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Checking how this phone can reach Discord…"
+                    color: platformStyle.colorNormalMid
+                    font.pixelSize: T.fontSmall
+                }
+            }
+            Text {
+                textFormat: Text.PlainText
+                visible: !page.probing && page.probeNote !== ""
+                width: parent.width
+                wrapMode: Text.Wrap
+                color: T.green
+                font.pixelSize: T.fontSmall
+                text: page.probeNote
             }
             Text { textFormat: Text.PlainText; text: "Connect through"; color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true }
             ButtonRow {
@@ -128,7 +176,8 @@ Page {
                 id: urlField
                 visible: page.choice === "relay"
                 width: parent.width
-                text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl : "https://"
+                text: page.client && page.client.relayUrl !== "" ? page.client.relayUrl
+                      : C.DEFAULT_RELAY !== "" ? C.DEFAULT_RELAY : "https://"
                 placeholderText: "https://1.2.3.4:8443"
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
             }

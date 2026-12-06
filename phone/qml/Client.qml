@@ -4,6 +4,7 @@ import QtQuick 1.1
 import "js/util.js" as U
 import "js/state.js" as S
 import "js/pending.js" as Pending
+import "js/config.js" as C
 
 Item {
     id: client
@@ -119,6 +120,79 @@ Item {
     ListModel { id: dmModel }         // cid, name, icon, kind, unread, mentions, hasUnread (most recent first)
     ListModel { id: mentionModel }    // U.toItem() + cid, where
     ListModel { id: pinModel }        // U.toItem()
+
+    // ---- voice messages: one plays at a time. The file is downloaded first (relay:
+    // MP3 made from Discord's Opus; direct: plain audio files only), then played.
+    property string playingVoice: ""      // mid
+    property string voiceState: ""        // "" | loading | playing | paused
+    property int voiceDownload: 0
+    property int voicePos: voiceLoader.item ? voiceLoader.item.position : 0
+    property int voiceDur: voiceLoader.item ? voiceLoader.item.duration : 0
+    Loader { id: voiceLoader; source: "VoicePlayer.qml" }
+    Connections {
+        target: voiceLoader.item
+        onEnded: client.stopVoice()
+        onFailed: { client.stopVoice(); client.notice("Couldn't play the voice message."); }
+        onPlayingChanged: if (client.voiceState !== "loading" && client.playingVoice !== "")
+                              client.voiceState = voiceLoader.item.playing ? "playing" : "paused"
+    }
+    function stopVoice() {
+        if (voiceDownload) native.httpAbort(voiceDownload);
+        voiceDownload = 0;
+        if (voiceLoader.item) voiceLoader.item.stop();
+        playingVoice = "";
+        voiceState = "";
+    }
+    function playVoice(mid, src, opus) {
+        if (mid === playingVoice && voiceState !== "loading" && voiceLoader.item) {
+            voiceLoader.item.toggle();
+            return;
+        }
+        stopVoice();
+        if (!voiceLoader.item) return notice("This phone can't play audio (Qt Multimedia is missing).");
+        var url, headers = {};
+        if (direct) {
+            if (opus) return notice("Voice messages from the Discord apps only play in relay mode: this phone can't decode them.");
+            var m = /[?&]u=([^&]+)/.exec(src);
+            url = m ? decodeURIComponent(m[1]) : "";
+        } else {
+            url = relayUrl + src;
+            headers["X-Relay-Key"] = relayKey;
+        }
+        var id = url !== "" ? native.download(url, headers) : 0;
+        if (!id) return notice("Couldn't play the voice message.");
+        playingVoice = mid;
+        voiceState = "loading";
+        voiceDownload = id;
+    }
+
+    // ---- GIFs: one plays at a time (memory and CPU), picked by tapping its still.
+    property string playingGif: ""        // mid of the message whose GIF animates
+    property alias gifModel: gifModel
+    ListModel { id: gifModel }            // {url, title, preview, src, ratio}
+    property bool gifsLoading: false
+    property bool gifsFailed: false
+    property int gifsGen: 0
+    function loadGifs(q) {
+        var gen = ++gifsGen, conn = connectionId;
+        gifsLoading = true;
+        gifsFailed = false;
+        request("GET", "/gifs?q=" + encodeURIComponent(q || ""), null, function (status, d) {
+            if (gen !== client.gifsGen || conn !== client.connectionId) return;
+            client.gifsLoading = false;
+            gifModel.clear();
+            if (status !== 200 || !d || !d.gifs) {
+                client.gifsFailed = true;
+                return;
+            }
+            for (var i = 0; i < d.gifs.length; i++) {
+                var g = d.gifs[i];
+                gifModel.append({ url: String(g.url), title: String(g.title || ""),
+                                  preview: g.preview ? String(g.preview) : "", src: g.src ? String(g.src) : "",
+                                  ratio: g.w > 0 && g.h > 0 ? g.h / g.w : 0.75 });
+            }
+        }, 15000);
+    }
     ListModel { id: galleryModel }    // path: the phone's pictures, newest first
     property alias galleryModel: galleryModel
     property bool galleryScanning: false
@@ -319,7 +393,8 @@ Item {
             cb(xhr.status, data);
         };
         xhr.open(method, (baseOverride || relayUrl) + path);
-        xhr.setRequestHeader("X-Relay-Key", keyOverride !== undefined ? keyOverride : relayKey);
+        var key = keyOverride !== undefined ? keyOverride : relayKey;
+        if (key !== "") xhr.setRequestHeader("X-Relay-Key", key);
         timer.start();
         if (body) {
             xhr.setRequestHeader("Content-Type", "application/json");
@@ -360,6 +435,28 @@ Item {
         }, 8000, url, key);
     }
 
+    // First run: which way in works on this phone? Both probes run at once.
+    // cb({ direct: bool, relay: bool, relayUrl: string })
+    //  direct: discord.com answered over TLS 1.2 (Reborn-style firmware): no relay needed.
+    //  relay:  the built-in relay address answered as a symrelay.
+    function probe(cb) {
+        var found = { direct: false, relay: false, relayUrl: C.DEFAULT_RELAY };
+        var left = 2;
+        function one() { if (--left === 0) cb(found); }
+        request("GET", "/api/v9/gateway", null, function (st, d) {
+            found.direct = st === 200 && !!(d && d.url);
+            one();
+        }, 9000, "https://discord.com", "");
+        if (C.DEFAULT_RELAY === "") { one(); return; }
+        var previous = relayUrl;
+        native.setRelayUrl(C.DEFAULT_RELAY);   // first contact remembers its certificate
+        request("GET", "/health", null, function (st, d) {
+            native.setRelayUrl(previous);
+            found.relay = st === 200 && !!(d && d.app === "symrelay");
+            one();
+        }, 9000, C.DEFAULT_RELAY, "");
+    }
+
     // ======================================================================
     // Discord sign-in. Relay mode: the token stays on the relay; the phone only shows
     // the QR. Direct mode: the phone signs in itself and keeps the token.
@@ -373,13 +470,15 @@ Item {
         if (direct) return "image://symbiscord/qr/" + serial;
         return relayUrl + "/login/qr.png?n=" + serial + "&key=" + encodeURIComponent(relayKey);
     }
-    // Direct mode only. cb(ok, message)
+    // Both modes: direct keeps it on the phone, relay mode hands it to the relay. cb(ok, message)
     function signInWithToken(token, cb) {
         request("POST", "/login/token", { token: token }, function (st, d) {
             if (st === 200) return cb(true, "");
-            if (st === 0) return cb(false, "Can't reach Discord. Check the connection.");
+            if (st === 0) return cb(false, direct ? "Can't reach Discord. Check the connection."
+                                                  : "Can't reach the relay. Check the connection.");
+            if (st === 401) return cb(false, "The relay rejected the key. Check Connection settings.");
             cb(false, d && d.detail ? d.detail : "Sign-in failed (" + st + ").");
-        }, 10000);
+        }, 30000);   // the relay asks Discord first (up to 15 s)
     }
     function signOut(cb) {
         var originalMode = mode;
@@ -405,6 +504,8 @@ Item {
                 S.drafts = {};
                 setSetting("drafts", "");
                 outboxGen++;
+                stopVoice();
+                native.clearVoiceCache();   // recordings and played voice messages
                 signInNeeded();
                 bootstrap(null);
             }
@@ -956,6 +1057,8 @@ Item {
     }
 
     function openChannel(cid, force) {
+        playingGif = "";
+        if (playingVoice !== "") stopVoice();
         if (cid === currentChannel && !force) return;
         var c = S.channels[cid];
         if (!c) return;
@@ -1099,6 +1202,12 @@ Item {
             attachments: entry.photo ? [{ name: "photo.jpg", size: 0, image: true, w: 0, h: 0,
                                           thumb: U.fileUrl(entry.photo) }] : []
         });
+        if (entry.voice) {
+            item.voiceLocal = entry.voice;
+            item.voiceSecs = entry.voiceSecs | 0;
+            item.body = "";
+            item.bodyHtml = "";
+        }
         item.sendState = state;
         item.sendNote = note;
         messageModel.append(decorate(item, lastItem()));
@@ -1135,6 +1244,18 @@ Item {
         return true;
     }
 
+    // A recording from the composer, sent as a voice message (relay) or audio file (direct).
+    function sendVoice(path, secs, replyTo) {
+        if (!path || currentChannel === "") return false;
+        var entry = { nonce: U.nonce(), channel: currentChannel, content: "", replyTo: replyTo || "",
+                      photo: "", voice: path, voiceSecs: secs, state: "sending" };
+        S.outbox.push(entry);
+        appendPending(entry, "sending", "");
+        if (connState === "online") deliver(entry);
+        else setSendState(entry.nonce, "queued", "Waiting for connection");
+        return true;
+    }
+
     function deliver(entry) {
         var gen = outboxGen;
         setSendState(entry.nonce, "sending", "");
@@ -1142,10 +1263,10 @@ Item {
         if (entry.replyTo) body.reply_to = entry.replyTo;
         var answer = function (status, d) {
             if (gen !== client.outboxGen) return;    // the mode changed: this send is gone
-            if (entry.photo) client.uploadPct = -1;
-            if (d && d.error === "bad_photo") {
-                // The picture itself can't be sent: retrying won't help.
-                client.setSendState(entry.nonce, "failed", "Not sent: " + (d.detail || "can't send that picture") + ".");
+            if (entry.photo || entry.voice) client.uploadPct = -1;
+            if (d && (d.error === "bad_photo" || d.error === "bad_audio" || d.error === "no_ffmpeg")) {
+                // The file itself can't be sent: retrying won't help.
+                client.setSendState(entry.nonce, "failed", "Not sent: " + (d.detail || "can't send that file") + ".");
                 return;
             }
             if (status === 200 && d && d.message) {
@@ -1172,7 +1293,15 @@ Item {
                 client.setSendState(entry.nonce, "failed", "Not sent: " + why + ". Tap to retry.");
             }
         };
-        if (!entry.photo) {
+        if (entry.voice) {
+            delete body.content;
+            if (direct) {
+                body.path = entry.voice;
+                request("POST", "/voice", body, answer, 130000);
+            } else {
+                relayUpload(body, entry.voice, answer, true);
+            }
+        } else if (!entry.photo) {
             request("POST", "/messages", body, answer, 20000);
         } else if (direct) {
             body.path = entry.photo;
@@ -1185,15 +1314,17 @@ Item {
     // ---- photos in relay mode: native multipart POST to the relay's /upload (XHR
     // can't send binary). Direct mode does the same inside DirectBackend.
     property int uploadPct: -1           // the photo being sent, -1 = none
-    function relayUpload(fields, path, cb) {
+    function relayUpload(fields, path, cb, voice) {
         var f = {};
         for (var k in fields) if (fields.hasOwnProperty(k)) f[k] = String(fields[k]);
-        var id = native.uploadPhoto(relayUrl + "/upload", { "X-Relay-Key": relayKey }, f, "file", path);
+        var id = voice ? native.uploadVoice(relayUrl + "/voice", { "X-Relay-Key": relayKey }, f, "file", path)
+                       : native.uploadPhoto(relayUrl + "/upload", { "X-Relay-Key": relayKey }, f, "file", path);
         if (!id) {
             var later = timerComponent.createObject(client, { interval: 0 });
             later.triggered.connect(function () {
                 later.destroy();
-                cb(0, { error: "bad_photo", detail: "sending photos needs the relay's https address" });
+                cb(0, voice ? { error: "bad_audio", detail: "couldn't read the recording, or the relay address isn't https" }
+                            : { error: "bad_photo", detail: "sending photos needs the relay's https address" });
             });
             later.start();
             return;
@@ -1223,6 +1354,17 @@ Item {
             entry.cb(status, data);
         }
         onUploadProgress: if (total > 0) client.uploadPct = Math.floor(sent * 100 / total)
+        onDownloadDone: {
+            if (id !== client.voiceDownload) return;
+            client.voiceDownload = 0;
+            if (path === "" || !voiceLoader.item) {
+                client.stopVoice();
+                client.notice("Couldn't load the voice message.");
+                return;
+            }
+            client.voiceState = "playing";
+            voiceLoader.item.play(U.fileUrl(path));
+        }
         onGalleryReady: {
             client.galleryScanning = false;
             galleryModel.clear();

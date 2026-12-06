@@ -23,6 +23,7 @@
         <file>qml/js/direct.js</file>
         <file>qml/js/emoji.js</file>
         <file>qml/js/pending.js</file>
+        <file>qml/js/config.js</file>
         <file>qml/sounds/ping.wav</file>
     </qresource>
 </RCC>
