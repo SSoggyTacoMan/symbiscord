@@ -3,6 +3,15 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — Releases from main
+
+- `build-sis.yml` now also runs on pushes to `main` that touch `phone/` (or the build scripts),
+  then a second job publishes the `.sis` as a GitHub release `build-<run number>` with generated
+  notes. Manual runs of any branch still work and never release.
+- Only the release job (Linux, no toolchain) gets `contents: write`; the Windows build keeps the
+  read-only token. A newer push cancels an older build still running.
+- **Unverified:** the release job hasn't run yet; the first merge to `main` will show it.
+
 ## 2026-12-06 — Swipe to reply, edit, go back
 
 - The owner's design, after Discord's app: pull a message right-to-left a little to reply, much

@@ -21,7 +21,14 @@ in direct mode (Reborn CFW) the app talks to Discord itself ([DIRECT-MODE.md](..
 | `native/` | Direct mode's C/C++: WebSocket + zlib-stream, headers, QR sign-in crypto, image provider |
 | `tests/` | `node --test phone/tests/` (direct mode, with a fake Discord; render parity needs `relay/.venv`) |
 
-## Build the .sis (one time)
+## Get the .sis
+
+**Easiest:** download it from the repo's [Releases](../../../releases). Every push to `main` that
+changes `phone/` builds a new one on a Windows runner (`.github/workflows/build-sis.yml`) and
+publishes it as `build-<n>`. Any other branch can be built by hand: Actions → *Build .sis* → Run
+workflow, then take the `.sis` from the run's artifacts (manual runs never make a release).
+
+## Build the .sis yourself
 
 You need a Windows machine or VM with the archived **Qt SDK 1.2.1**, which bundles the Symbian
 toolchain, Qt 4.7.4/4.8 and Qt Quick Components 1.1 for Symbian. (This is from memory of the 2012

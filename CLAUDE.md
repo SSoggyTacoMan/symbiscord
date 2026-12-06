@@ -38,7 +38,7 @@ original brief. Read [docs/JOURNAL.md](docs/JOURNAL.md) for what happened when, 
 | `phone/native/tests/` | Host-side C tests for `wire.c` (fuzzed against Python's json) and the WebSocket framing |
 | `phone/3rdparty/` | Vendored mbedtls and qrcodegen. **Never edit, never review** (Sonar and CodeRabbit skip it) |
 | `pys60/symbiscord_pipe.py` | PyS60 pipe test: phone → relay → Discord with no SDK |
-| `.github/workflows/build-sis.yml` | Manual-only CI that builds the `.sis` on a Windows runner |
+| `.github/workflows/build-sis.yml` | CI that builds the `.sis` on a Windows runner: on pushes to `main` touching `phone/` (then a GitHub release `build-<n>`), or by hand for any branch |
 
 ## Commands
 
@@ -61,8 +61,9 @@ cc -O1 -o /tmp/ws phone/native/tests/ws_main.c phone/native/wire.c && /tmp/ws
 In a fresh worktree, `relay/.venv` does not exist: create it as shown before running the Node
 parity tests, or they fail on the missing Python.
 
-**The `.sis` cannot be built on macOS.** C++ and QML are only compile-checked by the manual
-*Build .sis* workflow (Actions → Build .sis → Run workflow, or `gh workflow run build-sis.yml --ref <branch>`).
+**The `.sis` cannot be built on macOS.** C++ and QML are only compile-checked by the
+*Build .sis* workflow. It runs by itself on pushes to `main` that touch `phone/` and publishes a release;
+for any other branch run it by hand (Actions → Build .sis → Run workflow, or `gh workflow run build-sis.yml --ref <branch>`).
 Nothing under `phone/` has run on a real N8 yet; the owner tests on hardware. After changing
 C++ or QML, say plainly that it is unverified, and suggest the CI build.
 
@@ -121,7 +122,8 @@ C++ or QML, say plainly that it is unverified, and suggest the CI build.
 
 - Commit subjects: `Area: what changed`, written in plain words (`Relay: …`, `Phone: …`, `Direct mode: …`,
   `Docs: …`, `CI: …`). Group a commit by feature or area, with its tests and docs in the same commit.
-- Commit and push only when the owner asks. The CI `.sis` build is manual and costs a Windows runner: suggest it, don't run it unasked.
+- Commit and push only when the owner asks. A manual CI `.sis` build of a branch costs a Windows runner: suggest it, don't run it unasked.
+  Merging to `main` builds and releases on its own, so a merge publishes a public `.sis`.
 - Comments explain *why* in short, plain sentences (see `MessageDelegate.qml`, `pairserver.h`).
   User-facing strings are short and concrete, with no jargon.
 - When a feature lands, update in the same change: `README.md` (features, risk, status table),
