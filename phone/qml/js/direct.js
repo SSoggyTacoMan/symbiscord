@@ -385,6 +385,119 @@ function avatarPath(name, size) {
     return "/avatar?s=" + (size || 40) + "&name=" + encodeURIComponent(name);
 }
 
+// GIFs: render.py's gif_url / message_gif / gif_result, kept in step with it.
+var GIF_SIZE = 200;
+var GIF_MAX_BYTES = 3 * 1024 * 1024;
+var TENOR_RE = /^https:\/\/(?:media\d*|c)\.tenor\.com\/([A-Za-z0-9_-]{6,})\/([A-Za-z0-9_.-]+?)\.(?:gif|mp4|webm|png|webp|jpg)$/;
+var GIPHY_RE = /^https:\/\/(?:media\d*|i)\.giphy\.com\/media\/(?:v1\.[^\/]+\/)?([A-Za-z0-9]+)\//;
+
+function gifUrl(url) {
+    if (!url) return null;
+    var m = TENOR_RE.exec(url);
+    if (m) return "https://media.tenor.com/" + m[1].substring(0, m[1].length - 5) + "AAAAM/" + m[2] + ".gif";
+    m = GIPHY_RE.exec(url);
+    if (m) return "https://media.giphy.com/media/" + m[1] + "/200w.gif";
+    var parts = url.split("/");
+    var host = url.indexOf("https://") === 0 && parts.length > 3 ? parts[2].toLowerCase() : "";
+    var hostOk = host === "cdn.discordapp.com" || /\.discordapp\.net$/.test(host);
+    if (hostOk && /\.gif$/.test(url.split("?")[0].toLowerCase())) return url;
+    return null;
+}
+
+function gifPath(url, size) {
+    return "/gif?s=" + (size || GIF_SIZE) + "&u=" + encodeURIComponent(url);
+}
+
+function messageGif(attachments, embeds) {
+    var i;
+    for (i = 0; i < attachments.length; i++) {
+        var a = attachments[i];
+        var name = String(a.filename || "").toLowerCase();
+        if ((a.content_type === "image/gif" || /\.gif$/.test(name)) && (a.size || 0) <= GIF_MAX_BYTES) {
+            var u = a.proxy_url || a.url;
+            if (u) return { src: gifPath(u), thumb: mediaPath(u, 240),
+                            w: a.width === undefined ? null : a.width, h: a.height === undefined ? null : a.height };
+        }
+    }
+    for (i = 0; i < embeds.length; i++) {
+        var e = embeds[i];
+        if (e.type !== "gifv" && e.type !== "image") continue;
+        var thumb = e.thumbnail || {}, video = e.video || {};
+        var src = gifUrl(video.url) || gifUrl(e.url) || gifUrl(thumb.url);
+        if (!src) continue;
+        var still = thumb.proxy_url || thumb.url;
+        return { src: gifPath(src), thumb: still ? mediaPath(still, 240) : null,
+                 w: thumb.width || video.width || null, h: thumb.height || video.height || null };
+    }
+    return null;
+}
+
+// Voice messages: render.py's wave_bars / voice_path / message_voice.
+var WAVE_BARS = 40;
+// Strict: anything but base64 (and trailing "=") is no waveform, like Python's validate=True.
+function waveBytes(s) {
+    var out = [], bits = 0, acc = 0;
+    for (var i = 0; i < s.length; i++) {
+        var v = B64.indexOf(s.charAt(i));
+        if (v < 0) {
+            if (s.charAt(i) === "=") break;
+            return null;
+        }
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push((acc >> bits) & 255);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    return out;
+}
+
+function waveBars(waveform, bars) {
+    bars = bars || WAVE_BARS;
+    if (!waveform) return "";
+    var amp = waveBytes(String(waveform));
+    if (!amp || !amp.length) return "";
+    var out = "";
+    for (var i = 0; i < bars; i++) {
+        var a = Math.floor(i * amp.length / bars);
+        var b = Math.max(a + 1, Math.floor((i + 1) * amp.length / bars));
+        var peak = 0;
+        for (var j = a; j < b && j < amp.length; j++) if (amp[j] > peak) peak = amp[j];
+        out += String(1 + Math.floor(peak * 8 / 255));
+    }
+    return out;
+}
+
+function voicePath(url) { return "/voice?u=" + encodeURIComponent(url); }
+
+function messageVoice(attachments) {
+    for (var i = 0; i < attachments.length; i++) {
+        var a = attachments[i];
+        var ct = String(a.content_type || "").toLowerCase();
+        var name = String(a.filename || "").toLowerCase();
+        var voice = a.duration_secs !== undefined && a.duration_secs !== null;
+        if (!(voice || ct.indexOf("audio/") === 0)) continue;
+        var u = a.url || a.proxy_url;
+        if (!u) continue;
+        var opus = voice || ct.indexOf("ogg") >= 0 || ct.indexOf("opus") >= 0 || /\.(ogg|opus)$/.test(name);
+        return { src: voicePath(u), secs: Math.floor((a.duration_secs || 0) + 0.5),
+                 wave: waveBars(a.waveform), opus: opus };
+    }
+    return null;
+}
+
+function gifResult(item) {
+    var page = item.url || "";
+    if (page.indexOf("https://") !== 0) return null;
+    var anim = gifUrl(item.gif_src) || gifUrl(item.src);
+    return { url: page, title: snippet(item.title || "", 60),
+             preview: item.preview ? mediaPath(item.preview, 112) : null,
+             src: anim ? gifPath(anim) : null,
+             w: item.width === undefined ? null : item.width, h: item.height === undefined ? null : item.height };
+}
+
 // Relay-style media paths -> the image://symbiscord/ provider (native/imageprovider.h).
 function imageUrl(path) {
     if (!path) return "";
@@ -396,6 +509,10 @@ function imageUrl(path) {
                base64(utf8(p.q.u), true);
     if (p.path === "/avatar")
         return "image://symbiscord/l/" + size + "/" + base64(utf8(p.q.name || "?"), true);
+    // Animated: AnimatedImage can't use an image provider, so it loads the (already
+    // small) GIF itself; only hosts message_gif produces are let through.
+    if (p.path === "/gif" && p.q.u && /^https:\/\/(cdn\.discordapp\.com|[a-z0-9.-]+\.discordapp\.net|media\.tenor\.com|media\.giphy\.com)\//.test(p.q.u))
+        return p.q.u;
     return "";
 }
 
@@ -1110,6 +1227,13 @@ function renderMsg(m) {
             embeds.push({ title: toText(title || "", r), text: snippet(toText(desc, r), 280), color: col });
         }
     }
+    var gif = messageGif(at, em);
+    var voice = messageVoice(at);
+    // A message that is only a GIF link shows just the GIF, like Discord does.
+    var bare = String(raw || "").replace(/^\s+|\s+$/g, "");
+    var onlyLink = false;
+    if (gif && !sysText && bare !== "" && bare.indexOf(" ") < 0)
+        for (var g = 0; g < em.length; g++) if (em[g].url === bare) onlyLink = true;
     var reply = null;
     var refId = m.message_reference ? m.message_reference.message_id : null;
     var ref = m.referenced_message;
@@ -1144,8 +1268,8 @@ function renderMsg(m) {
             color: member ? roleColor(gid, member.roles) : null,
             bot: !!author.bot
         },
-        text: sysText || text,
-        html: sysText ? "<i>" + escapeHtml(sysText, true) + "</i>" : toHtml(raw, r),
+        text: sysText || (onlyLink ? "" : text),
+        html: sysText ? "<i>" + escapeHtml(sysText, true) + "</i>" : (onlyLink ? "" : toHtml(raw, r)),
         system: !!sysText,
         ts: sfTime(m.id),
         edited: !!m.edited_timestamp,
@@ -1155,6 +1279,8 @@ function renderMsg(m) {
         reply: reply,
         attachments: attachments,
         embeds: embeds,
+        gif: gif,
+        voice: voice,
         reactions: renderReactions(m.reactions)
     };
     if (mine && !sysText) out.raw = editable(raw);
@@ -1429,8 +1555,23 @@ function sendPhoto(cid, content, nonce, replyTo, path, cb) {
     content = emojize(String(content || "").replace(/^\s+/, "").replace(/\s+$/, ""));
     if (content.length > MAX_CONTENT) return cb(new BackendError(400, "too_long", "max " + MAX_CONTENT + " characters"));
     if (!/\.(jpe?g|png)$/i.test(path)) return cb(new BackendError(400, "bad_photo", "only JPEG and PNG pictures"));
-    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     if (!E.upload) return cb(new BackendError(501, "not_supported", "this build can't send photos"));
+    sendFile(cid, content, nonce, replyTo, path, "photo.jpg", E.upload, "you can't send pictures here", "bad_photo", cb);
+}
+
+// A recording (native VoiceRecorder) as an audio file. Discord only makes OGG/Opus into
+// voice messages, which the phone can't encode: other clients show this as an audio
+// file with a play button. Relay mode sends a real voice message instead.
+function sendVoice(cid, nonce, replyTo, path, cb) {
+    var ext = /\.(m4a|aac|amr|wav)$/i.exec(path);
+    if (!ext) return cb(new BackendError(400, "bad_audio", "not a recording"));
+    if (!E.uploadVoice) return cb(new BackendError(501, "not_supported", "this build can't send voice messages"));
+    sendFile(cid, "", nonce, replyTo, path, "voice-message." + ext[1].toLowerCase(), E.uploadVoice,
+             "you can't send voice messages here", "bad_audio", cb);
+}
+
+function sendFile(cid, content, nonce, replyTo, path, filename, upload, forbidden, badCode, cb) {
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     if (!superProps && !applyIdentity()) return cb(new BackendError(503, "entropy_unavailable"));
 
     var t = now(), k;
@@ -1451,22 +1592,22 @@ function sendPhoto(cid, content, nonce, replyTo, path, cb) {
     if (nonce) sends[nonce] = entry;
     var payload = { content: expandMentions(cid, content), tts: false, flags: 0,
                     allowed_mentions: { parse: ["users"], replied_user: false },
-                    attachments: [{ id: "0", filename: "photo.jpg" }] };
+                    attachments: [{ id: "0", filename: filename }] };
     if (nonce) {
         payload.nonce = nonce;
         payload.enforce_nonce = true;
     }
     if (replyTo) payload.message_reference = { message_id: String(replyTo), channel_id: cid, fail_if_not_exists: false };
-    E.upload(API + "/channels/" + cid + "/messages", apiHeaders(), { payload_json: JSON.stringify(payload) },
-             "files[0]", path, apiAnswer(function (err, m) {
+    upload(API + "/channels/" + cid + "/messages", apiHeaders(), { payload_json: JSON.stringify(payload) },
+           "files[0]", path, apiAnswer(function (err, m) {
         var w = entry.waiters;
         entry.waiters = [];
         if (!err && !(m && m.id)) err = new BackendError(502, "discord_error", "no message in Discord's answer");
         if (err) {
             if (nonce && sends[nonce] === entry) delete sends[nonce];
-            if (err.status === 403) err = new BackendError(403, "forbidden", "you can't send pictures here");
-            // The picture itself was refused on the phone (unreadable, not a picture).
-            if (err.status === 502 && m && m.error === "bad_photo") err = new BackendError(400, "bad_photo", m.detail || "");
+            if (err.status === 403) err = new BackendError(403, "forbidden", forbidden);
+            // The file itself was refused on the phone (unreadable, not a picture).
+            if (err.status === 502 && m && m.error === "bad_photo") err = new BackendError(400, badCode, m.detail || "");
             for (var i = 0; i < w.length; i++) w[i](err);
             return;
         }
@@ -1921,6 +2062,22 @@ function pins(cid, cb) {
         for (var i = 0; i < items.length; i++)
             if (items[i] && items[i].message) out.push(renderMsg(items[i].message));
         cb(null, { channel: cid, messages: out });
+    });
+}
+
+// GIF picker: Discord's own Tenor search, or trending for an empty query.
+function gifs(query, cb) {
+    query = String(query || "").replace(/\s+/g, " ").replace(/^ | $/g, "").substring(0, 80);
+    var qs = "media_format=mp4&provider=tenor&locale=en-US";
+    var path = query ? "/gifs/search?q=" + encodeURIComponent(query) + "&" + qs : "/gifs/trending-gifs?" + qs;
+    api("GET", path, null, function (err, res) {
+        if (err) return cb(err);
+        var list = res instanceof Array ? res : [], out = [];
+        for (var i = 0; i < list.length && i < 30; i++) {
+            var g = list[i] ? gifResult(list[i]) : null;
+            if (g) out.push(g);
+        }
+        cb(null, { query: query, gifs: out });
     });
 }
 
@@ -2716,6 +2873,16 @@ function route(method, p, body, done) {
             done(null, { message: msg });
         });
         return null;
+    case "POST /voice":
+        needSignIn();
+        var vc = intParam(body.channel);
+        if (vc === null) throw new BackendError(400, "missing_param", "channel");
+        sendVoice(vc, body.nonce ? clip(String(body.nonce), 25) : null, intParam(body.reply_to),
+                  String(body.path || ""), function (err, msg) {
+            if (err) return done(err);
+            done(null, { message: msg });
+        });
+        return null;
     case "POST /edit":
         needSignIn();
         var ec = intParam(body.channel), em = intParam(body.message);
@@ -2754,6 +2921,10 @@ function route(method, p, body, done) {
         var pc = intParam(q.channel);
         if (pc === null) throw new BackendError(400, "missing_param", "channel");
         pins(pc, done);
+        return null;
+    case "GET /gifs":
+        needSignIn();
+        gifs(q.q, done);
         return null;
     case "POST /typing":
         needSignIn();

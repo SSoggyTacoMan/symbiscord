@@ -83,7 +83,11 @@ direct mode:  QML ──same calls, same JSON──> js/direct.js (in the app) �
 | Send a photo | `native.uploadPhoto`: shrinks and re-encodes the picture on a worker thread (no EXIF), then a multipart create-message (`payload_json` + `files[0]`) through the app's network manager. Only Discord's create-message URL or the relay's `/upload` are accepted |
 | Edit, delete, remove a reaction | PATCH / DELETE through `native.httpCustom` (Qt 4.7's XMLHttpRequest refuses those verbs) |
 
-Not in either mode: files other than photos, threads/forums, voice.
+| Sign in with a token, or from a computer | Same as relay mode: the token field and the phone's pairing page (`native/pairserver.cpp`) both call `/login/token`, which here stores the token on the phone |
+| GIFs: play in chat, GIF picker | Same mapping as the relay (`gifUrl`, `messageGif`, parity-tested); the small GIF is loaded straight from Tenor/Giphy/Discord by `AnimatedImage`. Picker: `GET /gifs/search`, `/gifs/trending-gifs` |
+| Voice messages | **Partly.** No Opus on the phone: recordings go out as an audio file (`voice-message.m4a`), not a voice message, and Discord's Opus voice messages can't play here (plain audio files can). Relay mode does both properly |
+
+Not in either mode: files other than photos and recordings, threads/forums, voice calls.
 
 ## What it took
 

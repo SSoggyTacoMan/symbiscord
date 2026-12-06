@@ -114,6 +114,12 @@ Item {
             if (headers.hasOwnProperty(k) && headers[k] !== null && headers[k] !== undefined) hs[k] = String(headers[k]);
         track(native.uploadPhoto(url, hs, fields, fileField, path), cb, 120000);
     }
+    function uploadVoice(url, headers, fields, fileField, path, cb) {
+        var hs = {};
+        for (var k in headers)
+            if (headers.hasOwnProperty(k) && headers[k] !== null && headers[k] !== undefined) hs[k] = String(headers[k]);
+        track(native.uploadVoice(url, hs, fields, fileField, path), cb, 120000);
+    }
 
     // Answers native request `id` through httpDone, or gives up after `ms`.
     function track(id, cb, ms) {
@@ -179,6 +185,7 @@ Item {
             log: function (s) { console.log(s); },
             http: function (m, u, h, b, cb) { backend.http(m, u, h, b, cb); },
             upload: function (u, h, f, ff, p, cb) { backend.upload(u, h, f, ff, p, cb); },
+            uploadVoice: function (u, h, f, ff, p, cb) { backend.uploadVoice(u, h, f, ff, p, cb); },
             gw: {
                 open: function (url, origin) { gwSocket.open(url, origin); },
                 send: function (text) { gwSocket.send(text); },

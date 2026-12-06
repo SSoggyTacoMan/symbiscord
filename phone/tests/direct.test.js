@@ -1421,3 +1421,87 @@ test("photo: multipart create-message with payload_json, nonce de-duplication, r
     env.upload = undefined;
     assert.equal(d.run("POST", "/upload", Object.assign({}, body, { nonce: "n5" })).status, 501);
 });
+
+test("GIFs: same mapping as relay/symrelay/render.py", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {
+    const { ctx } = load();
+    const urls = [
+        "https://media.tenor.com/k0X2Lc8gU6EAAAPo/cat-jam.mp4", "https://c.tenor.com/abcdefghijAAAAC/x.gif",
+        "https://media1.giphy.com/media/v1.Y2lk/abc123/giphy.mp4", "https://i.giphy.com/media/Zz9/giphy.gif",
+        "https://cdn.discordapp.com/attachments/1/2/a.GIF?ex=1", "https://media.discordapp.net/a.png",
+        "https://example.com/a.gif", "", null
+    ];
+    const msgs = [
+        { a: [{ filename: "a.gif", content_type: "image/gif", size: 1000, url: "https://cdn.discordapp.com/a.gif", width: 10, height: 5 }], e: [] },
+        { a: [{ filename: "a.gif", size: 9e9, url: "https://cdn.discordapp.com/a.gif" }], e: [] },
+        { a: [], e: [{ type: "gifv", url: "https://tenor.com/view/x-1", thumbnail: { url: "https://media.tenor.com/abcdefghijkAAAAe/x.png", proxy_url: "https://images-ext-1.discordapp.net/x.png", width: 4, height: 3 }, video: { url: "https://media.tenor.com/abcdefghijkAAAPo/x.mp4" } }] },
+        { a: [], e: [{ type: "rich", title: "t" }] }
+    ];
+    const results = [
+        { url: "https://tenor.com/view/x-1", title: "a cat", preview: "https://media.tenor.com/abcdefghijkAAAAe/x.png", src: "https://media.tenor.com/abcdefghijkAAAPo/x.mp4", gif_src: "https://media.tenor.com/abcdefghijkAAAAC/x.gif", width: 220, height: 160 },
+        { url: "javascript:alert(1)", src: "x" }
+    ];
+    const js = {
+        urls: urls.map((u) => ctx.gifUrl(u)),
+        msgs: msgs.map((m) => ctx.messageGif(m.a, m.e)),
+        results: results.map((r) => ctx.gifResult(r))
+    };
+    const script = [
+        "import json, sys",
+        "sys.path.insert(0, " + JSON.stringify(path.join(ROOT, "relay")) + ")",
+        "from symrelay.render import gif_url, message_gif, gif_result",
+        "d = json.load(sys.stdin)",
+        "json.dump({'urls': [gif_url(u) for u in d['urls']], 'msgs': [message_gif(m['a'], m['e']) for m in d['msgs']],",
+        "           'results': [gif_result(r) for r in d['results']]}, sys.stdout)"
+    ].join("\n");
+    const py = spawnSync(PY, ["-c", script], { input: JSON.stringify({ urls, msgs, results }), encoding: "utf8" });
+    assert.equal(py.status, 0, py.stderr);
+    assert.deepEqual(JSON.parse(JSON.stringify(js)), JSON.parse(py.stdout));
+    assert.equal(ctx.imageUrl("/gif?s=200&u=" + encodeURIComponent("https://media.tenor.com/aAAAAM/x.gif")), "https://media.tenor.com/aAAAAM/x.gif");
+    assert.equal(ctx.imageUrl("/gif?s=200&u=" + encodeURIComponent("https://evil.example/x.gif")), "");
+});
+
+test("voice messages: same mapping as relay/symrelay/render.py", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {
+    const { ctx } = load();
+    const wave = (bytes) => Buffer.from(bytes).toString("base64");
+    const atts = [
+        [{ filename: "voice-message.ogg", content_type: "audio/ogg", duration_secs: 2.5, url: "https://cdn.discordapp.com/x/voice-message.ogg", waveform: wave([0, 255, 3, 99, 200]) }],
+        [{ filename: "voice-message.ogg", duration_secs: 7.49, url: "https://cdn.discordapp.com/x/v.ogg", waveform: wave(Array.from({ length: 256 }, (_, i) => i)) }],
+        [{ filename: "v.m4a", content_type: "audio/mp4", url: "https://cdn.discordapp.com/v.m4a" }],
+        [{ filename: "a.png", content_type: "image/png", url: "https://cdn.discordapp.com/a.png" }],
+        [{ filename: "x.ogg", content_type: "audio/ogg", duration_secs: 1, url: "https://cdn.discordapp.com/x.ogg", waveform: "!!bad" }]
+    ];
+    const js = atts.map((a) => ctx.messageVoice(a));
+    const script = [
+        "import json, sys",
+        "sys.path.insert(0, " + JSON.stringify(path.join(ROOT, "relay")) + ")",
+        "from symrelay.render import message_voice",
+        "json.dump([message_voice(a) for a in json.load(sys.stdin)], sys.stdout)"
+    ].join("\n");
+    const py = spawnSync(PY, ["-c", script], { input: JSON.stringify(atts), encoding: "utf8" });
+    assert.equal(py.status, 0, py.stderr);
+    assert.deepEqual(JSON.parse(JSON.stringify(js)), JSON.parse(py.stdout));
+});
+
+test("voice: a recording goes out as an audio file on the create-message endpoint", () => {
+    const d = boot();
+    const { env } = d;
+    const uploads = [];
+    const id = snow(Date.UTC(2026, 11, 3, 12, 6), 1);
+    env.uploadVoice = (url, headers, fields, fileField, p, cb) => uploads.push({ url, fields, fileField, path: p, cb });
+    const body = { channel: GENERAL, nonce: "v1", path: "C:/Data/Symbiscord/voice/rec-1.m4a" };
+    const r = d.req("POST", "/voice", body);
+    d.req("POST", "/voice", body);                       // retry in flight: still one upload
+    env.flush();
+    assert.equal(uploads.length, 1);
+    const payload = JSON.parse(uploads[0].fields.payload_json);
+    assert.equal(payload.content, "");
+    assert.deepEqual(payload.attachments, [{ id: "0", filename: "voice-message.m4a" }]);
+    uploads[0].cb(200, JSON.stringify(msg(id, GENERAL, ME, "", { guild_id: GUILD, nonce: "v1",
+        attachments: [{ id: "9", filename: "voice-message.m4a", size: 9000, content_type: "audio/mp4",
+                        url: "https://cdn.discordapp.com/attachments/1/9/voice-message.m4a" }] })), null);
+    env.advance(10);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.message.voice, { src: "/voice?u=" + encodeURIComponent("https://cdn.discordapp.com/attachments/1/9/voice-message.m4a"),
+                                             secs: 0, wave: "", opus: false });
+    assert.equal(d.run("POST", "/voice", { channel: GENERAL, nonce: "v2", path: "E:/notes.txt" }).data.error, "bad_audio");
+});
