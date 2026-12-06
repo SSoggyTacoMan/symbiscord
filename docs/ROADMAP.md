@@ -23,7 +23,8 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Threads and forum channels**: read and reply (today they are hidden).
 - **Files other than photos and recordings**: show any attachment with name and size; download
   to `E:\Downloads` through the relay.
-- **Custom server emoji and stickers** as small images instead of `:name:` text.
+- **Custom server emoji and stickers** as small images instead of `:name:` text (reacting with
+  a server's emoji works since 2026-12-06, picked by name).
 - **Profiles**: tap an avatar for name, status, roles and "Message" for a DM.
 - **Search** within a channel (relay-side, using Discord's search endpoint, rate-limited).
 - **Friend requests and new DMs** started from the phone.

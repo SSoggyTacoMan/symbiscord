@@ -291,6 +291,7 @@ Item {
         S.unread = {};
         S.cache = {};
         S.cacheOrder = [];
+        S.emojis = {};
         S.typing = {};
         S.outbox = [];
         S.drafts = {};
@@ -560,6 +561,7 @@ Item {
             S.order = {};
             S.unread = {};
             S.cache = {};
+            S.emojis = {};
             S.cacheOrder = [];
             S.typing = {};
             S.drafts = {};
@@ -1394,6 +1396,32 @@ Item {
         });
     }
 
+    // Discord's own forward. One tap, one forward: a nonce keeps a resent request from
+    // posting twice, and the relay counts it against the send limit.
+    function forward(cid, mid, to, done) {
+        messageAction("/forward", { channel: cid, message: mid, to: to, nonce: U.nonce() }, function (ok, d) {
+            if (!ok) client.notice("Not forwarded: " + d + ".");
+            if (done) done(ok);
+        });
+    }
+
+    // Where Forward can send to: recent DMs first, then this server's channels, never the
+    // message's own channel. A decision point: change the order or the caps here.
+    function forwardTargets(fromCid) {
+        var out = [], i, c;
+        var dms = S.order[dmGuild] || [];
+        for (i = 0; i < dms.length && out.length < 15; i++) {
+            c = S.channels[dms[i]];
+            if (c && c.id !== fromCid) out.push({ cid: c.id, name: (c.kind === "dm" ? "@" : "") + c.name });
+        }
+        var here = currentGuild !== dmGuild ? (S.order[currentGuild] || []) : [];
+        for (i = 0; i < here.length && out.length < 60; i++) {
+            c = S.channels[here[i]];
+            if (c && c.id !== fromCid) out.push({ cid: c.id, name: "#" + c.name });
+        }
+        return out;
+    }
+
     function editMessage(cid, mid, text, done) {
         messageAction("/edit", { channel: cid, message: mid, content: text }, function (ok, d) {
             if (ok && d && d.message) {
@@ -1489,6 +1517,21 @@ Item {
                 lastDay = day;
                 pinModel.append(it);
             }
+        }, 20000);
+    }
+
+    // React picker: the server's own emoji, fetched once per server per session.
+    // done(list) gets [] in DMs and null if the fetch failed.
+    function loadEmojis(cid, done) {
+        var ch = S.channels[cid];
+        var gid = ch ? ch.guild : "";
+        if (gid !== "" && S.emojis[gid]) { done(S.emojis[gid]); return; }
+        var conn = connectionId;
+        request("GET", "/emojis?channel=" + cid, null, function (status, d) {
+            if (conn !== client.connectionId) return;
+            if (status !== 200 || !d || !d.emojis) { done(null); return; }
+            if (gid !== "") S.emojis[gid] = d.emojis;
+            done(d.emojis);
         }, 20000);
     }
 

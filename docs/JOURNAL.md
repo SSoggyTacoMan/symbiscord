@@ -3,6 +3,27 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — Forward
+
+- Long-press → **Forward…** → a list of recent DMs, then this server's channels (not the message's
+  own channel). It is Discord's own forward (`message_reference.type = 1`), so it shows as
+  forwarded everywhere. `POST /forward` in both modes, with a nonce and the send limit.
+- Received forwards were empty before: the content lives in `message_snapshots`. Both modes now
+  show the original's text, pictures and embeds under a dim *Forwarded* line (parity-tested label).
+- `Client.forwardTargets` is a decision point: which places are offered, in what order, how many.
+- **Unverified:** the relay's snapshot rendering uses discord.py-self 2.1's `message_snapshots`, with
+  no unit test against real Discord objects; the QML has not run on an N8.
+
+## 2026-12-06 — React with server emoji
+
+- The React dialog gets a last row, "Server emoji…", outside DMs. It lists the server's own
+  custom emoji by `:name:` (animated ones marked, they need Nitro) and reacts with `name:id`.
+- New route `GET /emojis?channel=ID`. The relay reads discord.py's cache; direct mode asks
+  `GET /guilds/{id}/emojis` because `wire.c` drops the gateway's emoji lists. Both share one
+  sort and filter (`render.emoji_choices` / `emojiChoices`), parity-tested. The phone keeps the
+  list per server for the session.
+- **Unverified on hardware:** the second dialog opens from the first one's accept handler.
+
 ## 2026-12-06 — First automatic build: voice recorder fix
 
 - The first push build on `main` (after PR #2) failed in `native/voicerecorder.cpp`: the header

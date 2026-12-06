@@ -80,7 +80,7 @@ Both modes have the same features; you pick one in Connection settings.
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
-- Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour; quick set or the server's own custom emoji), Forward to a DM or a channel of this server, Edit and Delete for your own messages, Copy text, Mention author. Forwarded messages show with a dim *Forwarded* label.
 - Tap the `↳` line of a reply to jump to the original message; older history loads (up to 200
   messages back) if it isn't on screen yet.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
@@ -111,6 +111,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
   can send photos and voice messages because the owner asked for it, knowing this. It only ever uploads a photo or recording you
   picked and sent yourself, one at a time and rate-limited like messages. If you want the lowest
   risk, don't send photos.
+- **Forwarding** is one forward per tap, to one place, and counts against the same send limit.
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
   the token and the app asks you to sign in again.
 
@@ -168,11 +169,11 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | Milestone | State |
 |---|---|
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
-| M1 read + live | Done: relay is tested end to end (65 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
+| M1 read + live | Done: relay is tested end to end (68 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 65 Node tests incl. render, emoji, GIF and voice parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 69 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

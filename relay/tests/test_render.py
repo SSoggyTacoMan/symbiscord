@@ -1,5 +1,5 @@
 from symrelay.media import shrink
-from symrelay.render import Resolvers, emojize, to_html, to_text
+from symrelay.render import Resolvers, emojize, forwarded_html, to_html, to_text
 
 R = Resolvers(user=lambda i: {1: "Aino"}.get(i), role=lambda i: "mods", channel=lambda i: "general")
 
@@ -90,3 +90,8 @@ def test_shrink_gif_keeps_animation_and_limits_size():
         pass
     else:
         raise AssertionError("non-GIF accepted")
+
+
+def test_forwarded_html():
+    assert forwarded_html("hi") == '<font color="#949ba4"><i>Forwarded</i></font><br>hi'
+    assert forwarded_html("") == '<font color="#949ba4"><i>Forwarded</i></font>'

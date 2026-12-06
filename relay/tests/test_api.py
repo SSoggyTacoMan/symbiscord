@@ -416,6 +416,41 @@ async def test_pins(env):
     assert r.status == 400
 
 
+async def test_forward(env):
+    client, relay, backend = env
+    src = backend._history[int(GENERAL)][-1]
+    body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "fwd-1"}
+    r = await client.post("/forward", json=body, headers=H)
+    assert r.status == 200
+    msg = (await r.json())["message"]
+    assert msg["channel"] == EMPTY and msg["mine"] and "raw" not in msg
+    assert msg["text"] == src["text"]
+    assert msg["html"].startswith('<font color="#949ba4"><i>Forwarded</i></font>')
+    # The same nonce again is the same forward, not a second one.
+    again = await (await client.post("/forward", json=body, headers=H)).json()
+    assert again["message"]["id"] == msg["id"]
+    assert sum(1 for m in backend._history[int(EMPTY)] if m["id"] == msg["id"]) == 1
+    bad = dict(body, to="123", nonce="fwd-2")
+    assert (await client.post("/forward", json=bad, headers=H)).status == 404
+    gone = dict(body, message="1", nonce="fwd-3")
+    assert (await client.post("/forward", json=gone, headers=H)).status == 404
+    assert (await client.post("/forward", json={"channel": GENERAL}, headers=H)).status == 400
+
+
+async def test_emojis(env):
+    client, relay, backend = env
+    body = await (await client.get(f"/emojis?channel={GENERAL}", headers=H)).json()
+    assert body == {"channel": GENERAL, "emojis": [
+        {"key": "n8:950000000000000002", "label": ":n8:", "animated": False},
+        {"key": "nokia_tune:950000000000000001", "label": ":nokia_tune:", "animated": False},
+        {"key": "spinning_snake:950000000000000003", "label": ":spinning_snake:", "animated": True},
+    ]}
+    dm = await (await client.get("/emojis?channel=940000000000000001", headers=H)).json()
+    assert dm["emojis"] == []
+    assert (await client.get("/emojis?channel=123", headers=H)).status == 404
+    assert (await client.get("/emojis", headers=H)).status == 400
+
+
 def _jpeg(size=(64, 48), exif: bytes | None = None) -> bytes:
     buf = io.BytesIO()
     img = Image.new("RGB", size, (200, 30, 30))
