@@ -115,7 +115,10 @@ static QThreadStorage<QNetworkAccessManager *> t_nam;
 
 static QByteArray fetch(const QUrl &url)
 {
-    if (url.scheme() != QLatin1String("https") || !Native::isDiscordCdn(url.host()))
+    // Discord's CDN, plus Tenor's and Giphy's media hosts for GIF stills (the GIF picker).
+    const QString host = url.host().toLower();
+    const bool gifHost = host == QLatin1String("media.tenor.com") || host == QLatin1String("media.giphy.com");
+    if (url.scheme() != QLatin1String("https") || !(Native::isDiscordCdn(host) || gifHost))
         return QByteArray();  // never a general-purpose fetcher
     if (!t_nam.hasLocalData())
         t_nam.setLocalData(new QNetworkAccessManager);

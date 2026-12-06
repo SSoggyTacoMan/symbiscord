@@ -8,6 +8,8 @@
 //  - HTTP verbs QML's XMLHttpRequest refuses in Qt 4.7 (PATCH, DELETE), for discord.com.
 //  - Photos: list the phone's pictures, and upload one shrunk to a small JPEG as
 //    multipart/form-data (XHR can't send binary), to Discord or to the relay.
+//  - Voice: upload a recording (VoiceRecorder) the same way, and download a voice
+//    message to a file the phone's audio player can open.
 
 #ifndef SYMBISCORD_NATIVE_H
 #define SYMBISCORD_NATIVE_H
@@ -94,7 +96,20 @@ public:
     Q_INVOKABLE int uploadPhoto(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
                                 const QString &fileField, const QString &path);
 
+    // A recording made by VoiceRecorder (only files in its folder), as multipart: to
+    // Discord's create-message endpoint (as an audio file) or the relay's /voice (which
+    // makes it a real voice message). Answered like uploadPhoto.
+    Q_INVOKABLE int uploadVoice(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                                const QString &fileField, const QString &path);
+    // Save a voice message for playback: the relay's /voice (MP3) or, in direct mode, an
+    // audio file on Discord's CDN. Answered by downloadDone(id, path) ("" = failed).
+    Q_INVOKABLE int download(const QString &url, const QVariantMap &headers);
+    Q_INVOKABLE QString voiceDir() const { return voiceFolder(); }
+    static QString voiceFolder();           // where recordings and downloads live
+    Q_INVOKABLE void clearVoiceCache();
+
 signals:
+    void downloadDone(int id, const QString &path);
     void raReady();
     void raFailed(const QString &reason);
     void httpDone(int id, int status, const QString &body, const QString &retryAfter);
@@ -107,6 +122,7 @@ private slots:
     void galleryDone();
     void photoPrepared();
     void uploadProgressed(qint64 sent, qint64 total);
+    void downloadFinished();
 
 private:
     QByteArray decrypt(const QString &b64, bool *ok);
@@ -135,7 +151,11 @@ private:
     QString m_relayUploadKey;
     QSet<int> m_relayUploads;           // preparing or posting
     static bool directUpload(const QUrl &url);
-    bool uploadAllowed(const QString &url, const QVariantMap &headers) const;
+    bool uploadAllowed(const QString &url, const QVariantMap &headers, const char *relayPath = "/upload") const;
+    void postMultipart(int id, const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                       const QString &fileField, const QByteArray &filename, const QByteArray &mime,
+                       const QByteArray &data);
+    QHash<int, QPointer<QNetworkReply> > m_downloads;
 };
 
 #endif

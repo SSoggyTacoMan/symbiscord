@@ -18,6 +18,8 @@
 #include "native/directsocket.h"
 #include "native/imageprovider.h"
 #include "native/native.h"
+#include "native/pairserver.h"
+#include "native/voicerecorder.h"
 
 #ifdef Q_OS_SYMBIAN
 #include <eikenv.h>
@@ -71,6 +73,9 @@ int main(int argc, char *argv[])
 
     // Direct mode: WebSocket type, native helpers, image://symbiscord/ provider.
     qmlRegisterType<DirectSocket>("Symbiscord", 1, 0, "DirectSocket");
+    // Sign in from a computer on the same WLAN (both modes).
+    qmlRegisterType<PairServer>("Symbiscord", 1, 0, "PairServer");
+    qmlRegisterType<VoiceRecorder>("Symbiscord", 1, 0, "VoiceRecorder");
     static Native native;  // static: outlives the engine, like the factory above
     native.setNetworkAccessManager(namFactory.create(&native));  // PATCH/DELETE, same pinning + headers
     view.rootContext()->setContextProperty(QLatin1String("native"), &native);

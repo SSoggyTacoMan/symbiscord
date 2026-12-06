@@ -1,8 +1,11 @@
 #include "native.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QDateTime>
+#include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QRegExp>
 #include <QtCore/QUrl>
 #include <QtNetwork/QNetworkAccessManager>
@@ -323,6 +326,8 @@ void Native::httpAbort(int id)
         return;
     }
     QPointer<QNetworkReply> reply = m_http.take(id);
+    if (!reply)
+        reply = m_downloads.take(id);
     if (reply) {
         reply->disconnect(this);
         reply->abort();
@@ -379,13 +384,13 @@ bool Native::directUpload(const QUrl &u)
            QRegExp(QLatin1String("/api/v\\d+/channels/\\d{1,20}/messages")).exactMatch(u.path());
 }
 
-bool Native::uploadAllowed(const QString &url, const QVariantMap &headers) const
+bool Native::uploadAllowed(const QString &url, const QVariantMap &headers, const char *relayPath) const
 {
     const QUrl u(url);
     if (u.scheme() != QLatin1String("https") || !u.userInfo().isEmpty() || u.hasQuery() || u.hasFragment())
         return false;
     return directUpload(u) ||
-           (!m_relayUploadUrl.isEmpty() && url == m_relayUploadUrl + QLatin1String("/upload") &&
+           (!m_relayUploadUrl.isEmpty() && url == m_relayUploadUrl + QLatin1String(relayPath) &&
             headers.contains(QLatin1String("X-Relay-Key")) &&
             headers.value(QLatin1String("X-Relay-Key")).toString() == m_relayUploadKey);
 }
@@ -459,22 +464,29 @@ void Native::photoPrepared()
                       QString());
         return;
     }
+    postMultipart(id, up.url, up.headers, up.fields, up.fileField, "photo.jpg", "image/jpeg", jpeg);
+}
+
+void Native::postMultipart(int id, const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                           const QString &fileField, const QByteArray &filename, const QByteArray &mime,
+                           const QByteArray &data)
+{
     QByteArray rnd;
     if (!secureRandomBytes(12, &rnd))
         rnd = QByteArray::number(QDateTime::currentDateTime().toTime_t()) + QByteArray::number(id);
     const QByteArray boundary = "symbiscord-" + rnd.toHex();
 
     QByteArray body;
-    for (QVariantMap::const_iterator it = up.fields.constBegin(); it != up.fields.constEnd(); ++it) {
+    for (QVariantMap::const_iterator it = fields.constBegin(); it != fields.constEnd(); ++it) {
         const QByteArray type = it.key() == QLatin1String("payload_json")
                                 ? QByteArray("\r\nContent-Type: application/json") : QByteArray();
         body += part(boundary, it.key(), type, it.value().toString().toUtf8());
     }
-    body += part(boundary, up.fileField, "; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg", jpeg);
+    body += part(boundary, fileField, "; filename=\"" + filename + "\"\r\nContent-Type: " + mime, data);
     body += "--" + boundary + "--\r\n";
 
-    QNetworkRequest req((QUrl(up.url)));
-    for (QVariantMap::const_iterator it = up.headers.constBegin(); it != up.headers.constEnd(); ++it) {
+    QNetworkRequest req((QUrl(url)));
+    for (QVariantMap::const_iterator it = headers.constBegin(); it != headers.constEnd(); ++it) {
         const QByteArray key = it.key().toLatin1();
         if (key.toLower() == "content-type" || key.toLower() == "content-length")
             continue;
@@ -496,4 +508,138 @@ void Native::uploadProgressed(qint64 sent, qint64 total)
     const int id = reply->property("symbiscordHttpId").toInt();
     if (m_http.contains(id) && total > 0)
         emit uploadProgress(id, (int)sent, (int)total);
+}
+
+// ---------------------------------------------------------------- voice
+
+static const qint64 VOICE_MAX = 3 * 1024 * 1024;
+
+QString Native::voiceFolder()
+{
+#ifdef Q_OS_SYMBIAN
+    // A public folder on purpose: the audio player (MMF) runs in another process and
+    // can't read the app's private folder. clearVoiceCache() empties it on sign-out.
+    const QString dir = QLatin1String("C:/Data/Symbiscord/voice");
+#else
+    const QString dir = QDir::tempPath() + QLatin1String("/symbiscord-voice");
+#endif
+    QDir().mkpath(dir);
+    return dir;
+}
+
+void Native::clearVoiceCache()
+{
+    QDir d(voiceDir());
+    const QStringList files = d.entryList(QDir::Files);
+    foreach (const QString &f, files)
+        d.remove(f);
+}
+
+static QByteArray audioMime(const QString &suffix)
+{
+    const QString s = suffix.toLower();
+    if (s == QLatin1String("m4a") || s == QLatin1String("mp4")) return "audio/mp4";
+    if (s == QLatin1String("aac")) return "audio/aac";
+    if (s == QLatin1String("amr")) return "audio/amr";
+    if (s == QLatin1String("wav")) return "audio/wav";
+    if (s == QLatin1String("mp3")) return "audio/mpeg";
+    return QByteArray();
+}
+
+int Native::uploadVoice(const QString &url, const QVariantMap &headers, const QVariantMap &fields,
+                        const QString &fileField, const QString &path)
+{
+    if (!m_nam || !uploadAllowed(url, headers, "/voice"))
+        return 0;
+    const QRegExp name(QLatin1String("[A-Za-z0-9_\\[\\]]{1,32}"));
+    if (!name.exactMatch(fileField))
+        return 0;
+    for (QVariantMap::const_iterator it = fields.constBegin(); it != fields.constEnd(); ++it)
+        if (!name.exactMatch(it.key()))
+            return 0;
+    // Only our own recordings: never an arbitrary file the page names.
+    const QFileInfo info(path);
+    const QByteArray mime = audioMime(info.suffix());
+    if (mime.isEmpty() || info.canonicalPath() != QFileInfo(voiceDir()).canonicalFilePath()
+        || !info.fileName().startsWith(QLatin1String("rec-")) || info.size() <= 0 || info.size() > VOICE_MAX)
+        return 0;
+    QFile f(info.canonicalFilePath());
+    if (!f.open(QIODevice::ReadOnly))
+        return 0;
+    const QByteArray data = f.readAll();
+    const int id = nextId();
+    if (!directUpload(QUrl(url))) m_relayUploads.insert(id);
+    postMultipart(id, url, headers, fields, fileField,
+                  "voice-message." + info.suffix().toLower().toLatin1(), mime, data);
+    return id;
+}
+
+int Native::download(const QString &url, const QVariantMap &headers)
+{
+    if (!m_nam)
+        return 0;
+    const QUrl u(url);
+    if (u.scheme() != QLatin1String("https") || !u.userInfo().isEmpty())
+        return 0;
+    QString suffix;
+    const bool relay = !m_relayUploadUrl.isEmpty() && url.startsWith(m_relayUploadUrl + QLatin1String("/voice?"))
+                       && headers.value(QLatin1String("X-Relay-Key")).toString() == m_relayUploadKey;
+    if (relay) {
+        suffix = QLatin1String("mp3");
+    } else if (isDiscordCdn(u.host()) && u.port(443) == 443) {
+        suffix = QFileInfo(u.path()).suffix().toLower();
+        if (audioMime(suffix).isEmpty())
+            return 0;                      // OGG/Opus: the phone can't play it
+    } else {
+        return 0;
+    }
+    const QString file = voiceDir() + QLatin1Char('/')
+        + QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha1).toHex())
+        + QLatin1Char('.') + suffix;
+    const int id = nextId();
+    if (QFile::exists(file)) {
+        QMetaObject::invokeMethod(this, "downloadDone", Qt::QueuedConnection, Q_ARG(int, id), Q_ARG(QString, file));
+        return id;
+    }
+    QNetworkRequest req(u);
+    if (relay)
+        req.setRawHeader("X-Relay-Key", m_relayUploadKey.toUtf8());
+    QNetworkReply *reply = m_nam->get(req);
+    reply->setProperty("symbiscordHttpId", id);
+    reply->setProperty("symbiscordFile", file);
+    m_downloads.insert(id, reply);
+    connect(reply, SIGNAL(finished()), this, SLOT(downloadFinished()));
+    return id;
+}
+
+void Native::downloadFinished()
+{
+    QNetworkReply *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply)
+        return;
+    reply->deleteLater();
+    const int id = reply->property("symbiscordHttpId").toInt();
+    if (!m_downloads.contains(id))
+        return;
+    m_downloads.remove(id);
+    const QString file = reply->property("symbiscordFile").toString();
+    const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    const QByteArray data = reply->read(VOICE_MAX * 2 + 1);
+    if (!code.isValid() || code.toInt() != 200 || data.isEmpty() || data.size() > VOICE_MAX * 2) {
+        emit downloadDone(id, QString());
+        return;
+    }
+    QFile f(file + QLatin1String(".part"));
+    if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size()) {
+        f.remove();
+        emit downloadDone(id, QString());
+        return;
+    }
+    f.close();
+    QFile::remove(file);
+    if (!QFile::rename(file + QLatin1String(".part"), file)) {
+        emit downloadDone(id, QString());
+        return;
+    }
+    emit downloadDone(id, file);
 }

@@ -5,15 +5,17 @@ TARGET = Symbiscord
 
 QT += declarative network
 CONFIG += qt-components
-# QtMobility (feedback, multimedia) is only imported from QML at runtime and ships in
-# Belle's ROM; no C++ uses it, so no MOBILITY build config is needed.
+# QtMobility ships in Belle's ROM. QML imports feedback and multimedia at runtime; C++
+# uses multimedia for recording voice messages (native/voicerecorder.cpp).
+CONFIG += mobility
+MOBILITY += multimedia
 
 SOURCES += main.cpp
 HEADERS += pinning.h
 
 # Direct mode (docs/DIRECT-MODE.md): WebSocket gateway client, image provider, QR sign-in.
-SOURCES += native/directsocket.cpp native/native.cpp native/imageprovider.cpp native/photos.cpp
-HEADERS += native/directsocket.h native/native.h native/imageprovider.h native/photos.h
+SOURCES += native/directsocket.cpp native/native.cpp native/imageprovider.cpp native/photos.cpp native/pairserver.cpp native/voicerecorder.cpp
+HEADERS += native/directsocket.h native/native.h native/imageprovider.h native/photos.h native/pairserver.h native/voicerecorder.h
 SOURCES += native/wire.c native/racrypto.c 3rdparty/qrcodegen/qrcodegen.c
 HEADERS += native/wire.h native/racrypto.h 3rdparty/qrcodegen/qrcodegen.h
 INCLUDEPATH += native 3rdparty/qrcodegen 3rdparty/mbedtls/include 3rdparty/mbedtls/library
@@ -34,7 +36,8 @@ dev: DEFINES += SYMBISCORD_DEV
 symbian {
     # 0xE... = test/development UID range. Delight's InstallServer accepts unsigned .sis.
     TARGET.UID3 = 0xE0D15C0D
-    TARGET.CAPABILITY += NetworkServices
+    # UserEnvironment: the microphone, for voice messages.
+    TARGET.CAPABILITY += NetworkServices UserEnvironment
     # Default heap is small; QML engine + decoded images need room.
     TARGET.EPOCHEAPSIZE = 0x40000 0x4000000
     TARGET.EPOCSTACKSIZE = 0x14000

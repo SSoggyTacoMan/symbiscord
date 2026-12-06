@@ -66,6 +66,17 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
 - **Direct mode** (Reborn CFW): TLS 1.2 to discord.com and the gateway, RSA key time on the
   sign-in page, memory with a big account, the `image://symbiscord/` images, and whether the
   zlib-stream gateway stays connected over 3G. See [DIRECT-MODE.md](../docs/DIRECT-MODE.md#on-the-n8-what-to-try-first).
+- **Voice recording** (`native/voicerecorder.cpp`): needs QtMobility multimedia at build time
+  (`MOBILITY += multimedia`) and the `UserEnvironment` capability for the microphone. Which
+  codec/container names Belle's backend reports is matched loosely (AAC in MP4, else AMR, else
+  WAV): check the file in `C:\Data\Symbiscord\voice` if recording fails.
+- **Voice playback** (`VoicePlayer.qml`, QtMultimediaKit `Audio`) plays the downloaded MP3 from
+  `C:\Data\Symbiscord\voice` (a public folder: the player runs in another process). Sign out
+  empties it.
+- **Sign in from a computer** (`native/pairserver.cpp`): `QTcpServer` on port 8686 and the
+  WLAN address from `QNetworkInterface`. If the address shows empty, the WLAN connection isn't up yet.
+- **GIFs**: `AnimatedImage` needs Qt's GIF image plugin (part of Belle's Qt) and, in direct mode,
+  TLS 1.2 to Tenor/Giphy too.
 - **`Text.StyledText`** for message formatting (Qt Quick 1.1). If your Qt build lacks it, change
   `textFormat` in `MessageDelegate.qml` to `Text.RichText` (slower) or `Text.PlainText` with `body`.
 
