@@ -583,21 +583,22 @@ Page {
         client.loadOlder();
     }
 
-    // Called after each page of history lands. A search that failed quietly (no network)
-    // goes stale after 30 s, so a later scroll-up doesn't yank the view away.
-    function continueJump() {
-        if (jumpMid === "") return false;
-        if (new Date().getTime() - jumpStarted > 30000) { jumpMid = ""; return false; }
+    // Called after each older-history request, also an empty page or an error. A search
+    // that stalls anyway goes stale after 30 s, so a later scroll-up doesn't yank the view.
+    function continueJump(ok) {
+        if (jumpMid === "") return;
+        if (new Date().getTime() - jumpStarted > 30000) { jumpMid = ""; return; }
+        if (!ok) { jumpMid = ""; app.toast("Couldn't load older messages."); return; }
         var i = client.indexOfMid(jumpMid);
-        if (i >= 0) { jumpMid = ""; showAt(i); return true; }
-        if (--jumpPagesLeft > 0 && client.moreBefore) { client.loadOlder(); return false; }
+        if (i >= 0) { jumpMid = ""; showAt(i); return; }
+        if (--jumpPagesLeft > 0 && client.moreBefore) { client.loadOlder(); return; }
         app.toast(client.moreBefore ? "The original message is too far back."
                                     : "The original message was deleted.");
         jumpMid = "";
-        return false;
     }
 
     function jumpToEnd() {
+        jumpMid = "";                   // "Jump to latest" overrides a reply search still loading
         focusIndex = -1;
         list.positionViewAtEnd();
         settle.restart();
@@ -617,7 +618,8 @@ Page {
             if (page.atBottom || mine) page.jumpToEnd();
             else page.newBelow += count;
         }
-        onPrepended: if (!page.continueJump()) list.positionViewAtIndex(count, ListView.Beginning)
+        onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
+        onOlderDone: page.continueJump(ok)
         onReloaded: if (!page.showFocus()) page.jumpToEnd()
         onChannelOpened: { page.jumpMid = ""; page.syncComposer(); }
     }
@@ -723,7 +725,7 @@ Page {
     property int swipeReplyAt: 40
     property int swipeEditAt: 110
     property int swipeBackAt: 70
-    property int swipeIndex: -1         // the row the finger went down on
+    property string swipeMid: ""        // the message the finger went down on, this touch only
     property bool swipeCanReply: false
     property bool swipeCanEdit: false
     property int swipeZone: 0           // 0 nothing, 1 reply, 2 edit, -1 back: for the hint and a tick
@@ -734,9 +736,21 @@ Page {
         swipeRowY = y;
         swipeRowH = h;
         var m = client ? client.messageModel.get(i) : null;
-        swipeIndex = m ? i : -1;
-        swipeCanReply = !!m && m.sendState === "" && !m.isSystem && /^\d{1,20}$/.test(m.mid);
+        swipeCanReply = canSwipe(m);
         swipeCanEdit = swipeCanReply && m.mine && m.raw !== "";
+        swipeMid = swipeCanReply ? m.mid : "";
+    }
+
+    // A touch that ends without a swipe (a tap, a hold, a scroll) forgets its row, so a
+    // later swipe that starts outside any message can't act on it.
+    function swipeForget() {
+        swipeMid = "";
+        swipeCanReply = false;
+        swipeCanEdit = false;
+    }
+
+    function canSwipe(m) {
+        return !!m && m.sendState === "" && !m.isSystem && /^\d{1,20}$/.test(m.mid);
     }
 
     function zoneFor(p) {
@@ -749,10 +763,15 @@ Page {
     function finishSwipe(p) {
         var zone = zoneFor(p);
         swipeZone = 0;
-        if (zone === -1) { saveDraft(); pageStack.pop(); return; }
-        if (zone === 0 || !client || swipeIndex < 0 || swipeIndex >= client.messageModel.count) return;
-        var m = client.messageModel.get(swipeIndex);
-        if (zone === 2) startEdit(m.mid, m.raw);
+        if (zone === -1) { swipeForget(); saveDraft(); pageStack.pop(); return; }
+        var mid = swipeMid;
+        swipeForget();
+        if (zone === 0 || !client || mid === "") return;
+        // Look the message up again: a delete or a history page may have moved or removed it.
+        var i = client.indexOfMid(mid);
+        var m = i >= 0 ? client.messageModel.get(i) : null;
+        if (!canSwipe(m)) return;
+        if (zone === 2 && m.mine && m.raw !== "") startEdit(m.mid, m.raw);
         else startReply(m.mid, m.author, m.body);
     }
 
@@ -803,7 +822,8 @@ Page {
                 onTouched: page.swipeTouched(index, mapToItem(swiper, 0, 0).y, height)
                 // Only the touched row reads contentX, so only it re-evaluates while swiping.
                 // contentX moves half as far as the finger in the overshoot: x2 follows the finger.
-                slide: index === page.swipeIndex ? Math.max(0, swiper.contentX) * 2 : 0
+                slide: page.swipeMid !== "" && mid === page.swipeMid ? Math.max(0, swiper.contentX) * 2 : 0
+                onUntouched: page.swipeForget()
             }
             header: Item {
                 width: list.width
@@ -824,6 +844,7 @@ Page {
                 }
             }
             footer: Item { width: list.width; height: 8 }
+            onMovementStarted: page.swipeForget()      // a vertical scroll is not a swipe
             onContentYChanged: {
                 page.updateAtBottom();
                 if (contentY < 300 && movingVertically && page.client) page.client.loadOlder();

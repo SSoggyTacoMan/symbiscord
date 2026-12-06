@@ -23,9 +23,9 @@ in direct mode (Reborn CFW) the app talks to Discord itself ([DIRECT-MODE.md](..
 
 ## Get the .sis
 
-**Easiest:** download it from the repo's [Releases](../../../releases). Every push to `main` that
-changes `phone/` builds a new one on a Windows runner (`.github/workflows/build-sis.yml`) and
-publishes it as `build-<n>`. Any other branch can be built by hand: Actions → *Build .sis* → Run
+**Easiest:** download it from the repo's [Releases](../../../releases). A push to `main` that
+changes `phone/` builds a new one on a Windows runner (`.github/workflows/build-sis.yml`); a build
+that succeeds and isn't cancelled by a newer push is published as `build-<n>`. Any other branch can be built by hand: Actions → *Build .sis* → Run
 workflow, then take the `.sis` from the run's artifacts (manual runs never make a release).
 
 ## Build the .sis yourself

@@ -171,7 +171,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | M1 read + live | Done: relay is tested end to end (65 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
-| M4 packaging | Done: the `.sis` builds in CI on a Windows runner; every `phone/` change on `main` becomes a [release](../../releases) |
+| M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
 | Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 65 Node tests incl. render, emoji, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in

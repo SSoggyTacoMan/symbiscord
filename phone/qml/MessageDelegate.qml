@@ -17,6 +17,7 @@ Item {
     signal longPressed()
     signal replyTapped()
     signal touched()            // finger down: the chat's swipe acts on this row
+    signal untouched()          // finger up without a swipe (a swipe cancels the press instead)
     property real slide: 0      // how far a swipe has pulled this row left (0 for every other row)
 
     // A vertical ListView only sets y, so x is free for the swipe.
@@ -291,6 +292,7 @@ Item {
         id: mouse
         anchors.fill: parent
         onPressed: row.touched()
+        onReleased: row.untouched()
         onPressAndHold: row.longPressed()
         onClicked: {
             // The row's one MouseArea also serves the reply line: no extra item per row.
