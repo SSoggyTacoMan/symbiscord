@@ -518,7 +518,9 @@ QString Native::voiceFolder()
 {
 #ifdef Q_OS_SYMBIAN
     // A public folder on purpose: the audio player (MMF) runs in another process and
-    // can't read the app's private folder. clearVoiceCache() empties it on sign-out.
+    // can't read the app's private folder. Other apps can read it too, so it is emptied
+    // on every launch (main.cpp) and on sign-out (clearVoiceCache()); the outbox that
+    // might still need a recording lives in memory only, so nothing is lost.
     const QString dir = QLatin1String("C:/Data/Symbiscord/voice");
 #else
     const QString dir = QDir::tempPath() + QLatin1String("/symbiscord-voice");
@@ -608,8 +610,18 @@ int Native::download(const QString &url, const QVariantMap &headers)
     reply->setProperty("symbiscordHttpId", id);
     reply->setProperty("symbiscordFile", file);
     m_downloads.insert(id, reply);
+    connect(reply, SIGNAL(downloadProgress(qint64, qint64)), this, SLOT(downloadProgressed(qint64, qint64)));
     connect(reply, SIGNAL(finished()), this, SLOT(downloadFinished()));
     return id;
+}
+
+// Stop an oversized download while it streams, instead of buffering it all first.
+// Both the bytes so far and the declared Content-Length count.
+void Native::downloadProgressed(qint64 received, qint64 total)
+{
+    QNetworkReply *reply = qobject_cast<QNetworkReply *>(sender());
+    if (reply && (received > VOICE_MAX * 2 || total > VOICE_MAX * 2))
+        reply->abort();                    // finished() follows with an error: downloadDone(id, "")
 }
 
 void Native::downloadFinished()
@@ -625,7 +637,8 @@ void Native::downloadFinished()
     const QString file = reply->property("symbiscordFile").toString();
     const QVariant code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     const QByteArray data = reply->read(VOICE_MAX * 2 + 1);
-    if (!code.isValid() || code.toInt() != 200 || data.isEmpty() || data.size() > VOICE_MAX * 2) {
+    if (reply->error() != QNetworkReply::NoError || !code.isValid() || code.toInt() != 200
+        || data.isEmpty() || data.size() > VOICE_MAX * 2) {
         emit downloadDone(id, QString());
         return;
     }

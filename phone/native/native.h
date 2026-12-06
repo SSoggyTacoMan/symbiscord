@@ -123,6 +123,7 @@ private slots:
     void photoPrepared();
     void uploadProgressed(qint64 sent, qint64 total);
     void downloadFinished();
+    void downloadProgressed(qint64 received, qint64 total);
 
 private:
     QByteArray decrypt(const QString &b64, bool *ok);

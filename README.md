@@ -41,7 +41,8 @@ Both modes have the same features; you pick one in Connection settings.
   (its address is built in, `phone/qml/js/config.js`; you only type its key). Both stay selectable.
 - Signs in as **your own account** three ways, like Discord-WearOS: scan a **QR code** with the
   Discord app, type or paste a **token** on the phone, or sign in **from a computer**: the phone
-  shows `http://<its WLAN address>:8686/<code>`, you open that on a computer and paste the token.
+  shows `http://<its WLAN address>:8686/<code>`, you open that on a computer and paste the token
+  (plain HTTP across your WLAN: use it only on a network you trust, never public Wi-Fi).
   Your DMs, group DMs and every server you're in. In relay mode the token is kept on the relay and
   never stored on the phone (direct mode: see below).
 - Laid out like Discord's mobile app: **DMs**, **Servers**, **Mentions** and **You** tabs on the home

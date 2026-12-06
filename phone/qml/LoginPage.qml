@@ -319,7 +319,8 @@ Page {
                     wrapMode: Text.Wrap
                     color: platformStyle.colorNormalLight
                     font.pixelSize: platformStyle.fontSizeMedium
-                    text: pair.running ? "On a computer on the same WLAN, open:" : pair.error
+                    text: pair.running ? "On a computer on the same WLAN, open:"
+                          : page.signingIn ? "Got it. Signing in…" : pair.error   // the page closes after one token
                 }
                 Rectangle {
                     visible: pair.running
@@ -347,8 +348,8 @@ Page {
                     wrapMode: Text.Wrap
                     color: platformStyle.colorNormalMid
                     font.pixelSize: platformStyle.fontSizeSmall
-                    text: page.signingIn ? "Got it. Signing in…"
-                          : "Paste your Discord token there and press Send. Keep this screen open. The page closes after 10 minutes."
+                    text: "Paste your Discord token there and press Send. Keep this screen open. The page closes after 10 minutes."
+                          + " Only on your own WLAN: the token crosses it unencrypted."
                 }
                 BusyIndicator { anchors.horizontalCenter: parent.horizontalCenter; running: visible; visible: page.signingIn }
                 Button {

@@ -7,8 +7,14 @@
 //
 // Only one page is served: /<code>, with a random 6-digit code that changes each start,
 // so someone else on the network can't push a token without seeing this phone's screen.
-// Five wrong paths stop the server. Requests are small and plain HTTP/1.0: the page is
-// for the local network only and the token is the user's own.
+// Five wrong paths stop the server, and so does the first token: a failed sign-in opens a
+// fresh page with a new code (LoginPage). It listens on the WLAN address only.
+//
+// The token crosses the WLAN as plain HTTP. Anyone who can sniff that network could read
+// it, so this is for a network you trust (your home WLAN with WPA2), never public Wi-Fi.
+// Encrypting on the page isn't possible: browsers only give WebCrypto to https pages,
+// and the phone has no certificate a computer would trust. The QR code and the token
+// field on the phone don't have this exposure.
 
 #ifndef SYMBISCORD_PAIRSERVER_H
 #define SYMBISCORD_PAIRSERVER_H

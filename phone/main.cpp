@@ -78,6 +78,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<VoiceRecorder>("Symbiscord", 1, 0, "VoiceRecorder");
     static Native native;  // static: outlives the engine, like the factory above
     native.setNetworkAccessManager(namFactory.create(&native));  // PATCH/DELETE, same pinning + headers
+    native.clearVoiceCache();  // public folder (see Native::voiceFolder): leave nothing behind
     view.rootContext()->setContextProperty(QLatin1String("native"), &native);
     view.engine()->addImageProvider(QLatin1String("symbiscord"), new SymbiscordImageProvider);
 

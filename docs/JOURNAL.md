@@ -29,6 +29,10 @@ both ways, GIFs, images, good text input and some animation, all live.
   when the box is empty; a recording bar with a pulsing dot.
 - **Animations.** New messages slide in, animated typing dots, badges pop on new mentions.
 - Tests: relay 65 passing, Node 65 passing (GIF, voice and token parity added).
+- Security review follow-up: the pairing page listens on the WLAN address only and closes
+  after one token; the page warns that the token crosses the WLAN unencrypted (no WebCrypto
+  on plain-http pages, so it can't be encrypted there). Voice downloads abort as soon as they
+  pass 6 MB, and the public voice folder is emptied on every launch as well as on sign-out.
 - **Unverified:** all new C++/QML (no Qt 4 on the Mac; needs the CI `.sis` build and the N8),
   QtMobility multimedia in the CI SDK, ffmpeg on the production relay.
 - Lessons: Python's lenient `b64decode` vs a strict JS decoder disagreed on bad waveforms, so

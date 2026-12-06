@@ -66,7 +66,7 @@ void PairServer::start()
         emit changed();
         return;
     }
-    if (!m_server.listen(QHostAddress::Any, PAIR_PORT)) {
+    if (!m_server.listen(QHostAddress(host), PAIR_PORT)) {   // the WLAN address only, not every interface
         m_error = QLatin1String("Couldn't open port 8686: ") + m_server.errorString();
         emit changed();
         return;
@@ -207,6 +207,7 @@ void PairServer::handle(QTcpSocket *s, const QByteArray &method, const QByteArra
         return;
     }
     respond(s, 200, page(QLatin1String("Sent to your phone. Look at it now; you can close this page."), true));
+    stop();                                    // one token per page: a second POST finds nothing
     emit tokenReceived(token);
 }
 
