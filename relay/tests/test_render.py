@@ -49,3 +49,44 @@ def test_shrink_circle_and_thumb():
     assert out.size == (40, 40) and out.format == "JPEG"
     out = Image.open(io.BytesIO(shrink(buf.getvalue(), 120, False)))
     assert out.size == (120, 72)
+
+
+def test_gif_mapping_matches_tenor_giphy_and_discord():
+    from symrelay.render import gif_url, message_gif
+
+    assert gif_url("https://media.tenor.com/k0X2Lc8gU6EAAAPo/cat-jam.mp4") == \
+        "https://media.tenor.com/k0X2Lc8gU6EAAAAM/cat-jam.gif"
+    assert gif_url("https://media1.giphy.com/media/v1.Y2lk/abc123/giphy.mp4") == \
+        "https://media.giphy.com/media/abc123/200w.gif"
+    assert gif_url("https://cdn.discordapp.com/attachments/1/2/a.gif") == "https://cdn.discordapp.com/attachments/1/2/a.gif"
+    assert gif_url("https://cdn.discordapp.com/attachments/1/2/a.png") is None
+    assert gif_url("https://example.com/x.gif") is None
+    g = message_gif([], [{"type": "gifv", "url": "https://tenor.com/view/x-1",
+                          "thumbnail": {"url": "https://media.tenor.com/abcdefghijkAAAAe/x.png", "width": 4, "height": 3},
+                          "video": {"url": "https://media.tenor.com/abcdefghijkAAAPo/x.mp4"}}])
+    assert g["src"].startswith("/gif?s=200&u=https%3A%2F%2Fmedia.tenor.com%2FabcdefghijkAAAAM%2Fx.gif")
+    assert g["thumb"].startswith("/media?s=240&u=") and (g["w"], g["h"]) == (4, 3)
+    big = [{"filename": "a.gif", "content_type": "image/gif", "size": 50_000_000, "url": "https://cdn.discordapp.com/a.gif"}]
+    assert message_gif(big, []) is None
+    assert message_gif([], [{"type": "rich", "title": "t"}]) is None
+
+
+def test_shrink_gif_keeps_animation_and_limits_size():
+    import io
+
+    from PIL import Image
+
+    from symrelay.media import shrink_gif
+
+    frames = [Image.new("RGB", (480, 270), (i * 20, 0, 255 - i * 20)) for i in range(12)]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    out = shrink_gif(buf.getvalue(), 200)
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.format == "GIF" and im.size == (200, 112) and im.n_frames == 12
+    try:
+        shrink_gif(b"\x89PNG not a gif", 200)
+    except Exception:
+        pass
+    else:
+        raise AssertionError("non-GIF accepted")

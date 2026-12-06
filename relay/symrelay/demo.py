@@ -262,6 +262,24 @@ class DemoBackend:
         ids = self._pinned.get(channel_id, [])
         return [m for m in reversed(self._history.get(channel_id, [])) if m["id"] in ids]
 
+    async def send_voice(self, channel_id: int, nonce: str | None, reply_to: int | None,
+                         ogg: bytes, secs: float, waveform: str) -> dict:
+        self.last_voice = (ogg, secs, waveform)
+        msg = self._make(channel_id, ME_ID, "", nonce=nonce, reply_to=reply_to)
+        msg["text"] = msg["html"] = ""
+        msg["voice"] = {"src": "/voice?u=https%3A%2F%2Fcdn.discordapp.com%2Fdemo%2Fvoice-message.ogg",
+                        "secs": int(secs + 0.5), "wave": "", "opus": True}
+        self._post(channel_id, msg)
+        return msg
+
+    async def gifs(self, query: str) -> list[dict]:
+        words = [(query or "trending").replace(" ", "-"), "cat", "dance"]
+        return [{"id": str(i), "title": w, "url": "https://tenor.com/view/" + w + "-" + str(i),
+                 "src": "https://media.tenor.com/demo" + str(i) + "abcdeAAAPo/" + w + ".mp4",
+                 "gif_src": "https://media.tenor.com/demo" + str(i) + "abcdeAAAAC/" + w + ".gif",
+                 "preview": "https://media.tenor.com/demo" + str(i) + "abcdeAAAAe/" + w + ".png",
+                 "width": 220, "height": 160} for i, w in enumerate(words)]
+
     # ---------------------------------------------------------------- fake activity
     async def _respond(self, cid: int, reply_to: int) -> None:
         uid = self._author_for(cid)

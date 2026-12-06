@@ -150,6 +150,132 @@ def media_path(url: str | None, size: int, circle: bool = False) -> str | None:
     return path + "&shape=circle" if circle else path
 
 
+# ---------------------------------------------------------------------- GIFs
+# Chat GIFs come as Tenor/Giphy "gifv" embeds (really MP4s) or as .gif attachments. The
+# phone can only animate GIFs (QML AnimatedImage), so each is mapped to a small real GIF:
+# Tenor's "tinygif" rendition (code AAAAM, ~220 px), Giphy's 200w.gif, or the attachment.
+# The relay shrinks it further at /gif; direct mode loads the URL itself.
+# Mirrored in phone/qml/js/direct.js (gifUrl, messageGif): keep them in step.
+GIF_SIZE = 200
+GIF_MAX_BYTES = 3 * 1024 * 1024     # bigger attachments stay a still picture
+
+_TENOR = re.compile(r"^https://(?:media\d*|c)\.tenor\.com/([A-Za-z0-9_-]{6,})/([A-Za-z0-9_.-]+?)\.(?:gif|mp4|webm|png|webp|jpg)$")
+_GIPHY = re.compile(r"^https://(?:media\d*|i)\.giphy\.com/media/(?:v1\.[^/]+/)?([A-Za-z0-9]+)/")
+
+
+def gif_url(url: str | None) -> str | None:
+    """A small animated GIF for a Tenor/Giphy/Discord media URL, or None."""
+    if not url:
+        return None
+    m = _TENOR.match(url)
+    if m:
+        return "https://media.tenor.com/" + m.group(1)[:-5] + "AAAAM/" + m.group(2) + ".gif"
+    m = _GIPHY.match(url)
+    if m:
+        return "https://media.giphy.com/media/" + m.group(1) + "/200w.gif"
+    host = url.split("/")[2].lower() if url.startswith("https://") and url.count("/") >= 3 else ""
+    if (host == "cdn.discordapp.com" or host.endswith(".discordapp.net")) and url.split("?")[0].lower().endswith(".gif"):
+        return url
+    return None
+
+
+def gif_path(url: str, size: int = GIF_SIZE) -> str:
+    from urllib.parse import quote
+
+    return "/gif?s=" + str(size) + "&u=" + quote(url, safe="")
+
+
+def message_gif(attachments: list[dict], embeds: list[dict]) -> dict | None:
+    """The message's first GIF as {src, thumb, w, h}: src animates (/gif), thumb is the
+    still shown until it's tapped. Works on Discord's JSON for attachments and embeds."""
+    for a in attachments:
+        name = (a.get("filename") or "").lower()
+        if (a.get("content_type") == "image/gif" or name.endswith(".gif")) and (a.get("size") or 0) <= GIF_MAX_BYTES:
+            u = a.get("proxy_url") or a.get("url")
+            if u:
+                return {"src": gif_path(u), "thumb": media_path(u, 240), "w": a.get("width"), "h": a.get("height")}
+    for e in embeds:
+        if e.get("type") not in ("gifv", "image"):
+            continue
+        thumb = e.get("thumbnail") or {}
+        video = e.get("video") or {}
+        src = gif_url(video.get("url")) or gif_url(e.get("url")) or gif_url(thumb.get("url"))
+        if not src:
+            continue
+        still = thumb.get("proxy_url") or thumb.get("url")
+        return {"src": gif_path(src), "thumb": media_path(still, 240) if still else None,
+                "w": thumb.get("width") or video.get("width"), "h": thumb.get("height") or video.get("height")}
+    return None
+
+
+# ---------------------------------------------------------------------- voice
+# Voice messages are OGG/Opus attachments with duration_secs + waveform. The N8 can't
+# play Opus, so the relay serves them as MP3 at /voice. Plain audio files (what direct
+# mode sends: AAC/AMR) map the same way. Mirrored in direct.js (messageVoice).
+WAVE_BARS = 40
+
+
+def wave_bars(waveform: str | None, bars: int = WAVE_BARS) -> str:
+    """Discord's base64 waveform (up to 256 amplitude bytes) -> `bars` digits 1-9."""
+    if not waveform:
+        return ""
+    import base64
+
+    try:
+        amp = base64.b64decode(waveform + "=" * (-len(waveform) % 4), validate=True)
+    except ValueError:
+        return ""
+    if not amp:
+        return ""
+    out = []
+    for i in range(bars):
+        a, b = i * len(amp) // bars, max(i * len(amp) // bars + 1, (i + 1) * len(amp) // bars)
+        peak = max(amp[a:b]) if amp[a:b] else 0
+        out.append(str(1 + peak * 8 // 255))
+    return "".join(out)
+
+
+def voice_path(url: str) -> str:
+    from urllib.parse import quote
+
+    return "/voice?u=" + quote(url, safe="")
+
+
+def message_voice(attachments: list[dict]) -> dict | None:
+    """The message's voice message or audio file as {src, secs, wave, opus}."""
+    for a in attachments:
+        ct = (a.get("content_type") or "").lower()
+        name = (a.get("filename") or "").lower()
+        voice = a.get("duration_secs") is not None
+        if not (voice or ct.startswith("audio/")):
+            continue
+        u = a.get("url") or a.get("proxy_url")
+        if not u:
+            continue
+        opus = voice or "ogg" in ct or "opus" in ct or name.endswith((".ogg", ".opus"))
+        return {"src": voice_path(u), "secs": int((a.get("duration_secs") or 0) + 0.5),
+                "wave": wave_bars(a.get("waveform")), "opus": opus}
+    return None
+
+
+def gif_result(item: dict) -> dict | None:
+    """One entry of Discord's GIF search (GET /gifs/search, /gifs/trending-gifs) for the
+    phone's picker: `url` is what gets sent (Discord unfurls it into the GIF), `preview`
+    a still for the grid, `src` the animation."""
+    page = item.get("url") or ""
+    if not page.startswith("https://"):
+        return None
+    anim = gif_url(item.get("gif_src")) or gif_url(item.get("src"))
+    still = item.get("preview")
+    return {
+        "url": page,
+        "title": snippet(item.get("title") or "", 60),
+        "preview": media_path(still, 112) if still else None,
+        "src": gif_path(anim) if anim else None,
+        "w": item.get("width"), "h": item.get("height"),
+    }
+
+
 def avatar_path(name: str, size: int = 40) -> str:
     """Generated letter avatar for users without one (and for the demo)."""
     from urllib.parse import quote

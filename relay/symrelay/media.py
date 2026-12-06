@@ -38,6 +38,124 @@ def allowed_url(url: str) -> bool:
     )
 
 
+GIF_HOSTS = ("media.tenor.com", "media.giphy.com")
+
+
+def allowed_media_url(url: str) -> bool:
+    """Discord's CDNs, plus Tenor's and Giphy's media hosts (GIF stills and the GIF picker).
+    Fixed hosts only, so the relay never becomes an open proxy."""
+    if allowed_url(url):
+        return True
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    return p.scheme == "https" and (p.hostname or "").lower() in GIF_HOSTS
+
+
+def allowed_gif_url(url: str) -> bool:
+    """Discord-hosted media, or a .gif on Tenor's/Giphy's media hosts."""
+    if allowed_url(url):
+        return True
+    return allowed_media_url(url) and urlparse(url).path.lower().endswith(".gif")
+
+
+GIF_MAX_FRAMES = 90
+GIF_MAX_OUT = 1536 * 1024
+
+
+def shrink_gif(data: bytes, size: int) -> bytes:
+    """An animated GIF at most `size` px wide, frames on the chat background, at most
+    GIF_MAX_FRAMES frames (longer ones are sampled) and about GIF_MAX_OUT bytes."""
+    from PIL import ImageSequence
+
+    with Image.open(io.BytesIO(data)) as im:
+        if im.format != "GIF":
+            raise ValueError("not a GIF")
+        w, h = im.size
+        if w < 1 or h < 1 or w * h > 4_000_000:
+            raise ValueError("GIF too large")
+        n = getattr(im, "n_frames", 1)
+        step = max(1, -(-n // GIF_MAX_FRAMES))
+        frames, durations = [], []
+        for i, fr in enumerate(ImageSequence.Iterator(im)):
+            if i % step:
+                continue
+            rgba = fr.convert("RGBA")
+            flat = Image.new("RGB", rgba.size, BG)
+            flat.paste(rgba, (0, 0), rgba)
+            frames.append(flat)
+            durations.append(max(20, int(fr.info.get("duration", 100) or 100)) * step)
+    out = b""
+    for width in (size, size * 3 // 4, size // 2):
+        scale = min(1.0, width / w)
+        dims = (max(1, round(w * scale)), max(1, round(h * scale)))
+        small = [f.resize(dims, Image.LANCZOS).quantize(colors=128) for f in frames]
+        buf = io.BytesIO()
+        small[0].save(buf, "GIF", save_all=True, append_images=small[1:], duration=durations,
+                      loop=0, optimize=False, disposal=1)
+        out = buf.getvalue()
+        if len(out) <= GIF_MAX_OUT:
+            break
+    return out
+
+
+# ---------------------------------------------------------------------- voice (ffmpeg)
+VOICE_MAX_SECS = 300
+
+
+def _ffmpeg() -> str:
+    import shutil
+
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        raise RuntimeError("ffmpeg is not installed on the relay")
+    return exe
+
+
+def _run_ffmpeg(data: bytes, args: list[str], suffix: str = ".in") -> bytes:
+    """ffmpeg on a temp file (MP4/M4A needs a seekable input), output on stdout."""
+    import subprocess
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=suffix) as f:
+        f.write(data)
+        f.flush()
+        p = subprocess.run([_ffmpeg(), "-v", "error", "-nostdin", "-i", f.name, "-vn", "-t", str(VOICE_MAX_SECS), *args,
+                            "pipe:1"], capture_output=True, timeout=120)
+    if p.returncode != 0 or not p.stdout:
+        raise ValueError("couldn't convert the audio: " + p.stderr.decode("utf-8", "replace")[-200:])
+    return p.stdout
+
+
+def to_mp3(data: bytes) -> bytes:
+    """Any audio Discord holds (voice messages are OGG/Opus) -> a small MP3 the N8 plays."""
+    return _run_ffmpeg(data, ["-ac", "1", "-ar", "22050", "-c:a", "libmp3lame", "-b:a", "32k", "-f", "mp3"])
+
+
+def to_voice_message(data: bytes) -> tuple[bytes, float, str]:
+    """A recording from the phone (AAC/AMR/WAV) -> (OGG/Opus, seconds, base64 waveform),
+    which is what Discord wants for a voice message."""
+    import base64
+
+    pcm = _run_ffmpeg(data, ["-ac", "1", "-ar", "8000", "-f", "s16le"])
+    n = len(pcm) // 2
+    secs = n / 8000.0
+    if secs < 0.3:
+        raise ValueError("recording too short")
+    samples = memoryview(pcm[: n * 2]).cast("h")
+    buckets = min(256, max(1, n // 80))
+    peaks = []
+    for i in range(buckets):
+        chunk = samples[i * n // buckets:(i + 1) * n // buckets]
+        peaks.append(max((abs(x) for x in chunk), default=0))
+    top = max(peaks) or 1
+    wave = bytes(min(255, p * 255 // top) for p in peaks)
+    ogg = _run_ffmpeg(data, ["-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k",
+                             "-application", "voip", "-f", "ogg"])
+    return ogg, round(secs, 2), base64.b64encode(wave).decode()
+
+
 def clamp_size(raw: str | None, default: int = 120) -> int:
     try:
         return max(MIN_SIZE, min(MAX_SIZE, int(raw or default)))
@@ -188,6 +306,20 @@ class MediaCache:
             return await asyncio.to_thread(shrink, raw, size, circle)
 
         return await self._cached(url + "|" + str(size) + "|" + str(circle), produce)
+
+    async def gif(self, url: str, size: int) -> bytes:
+        async def produce() -> bytes:
+            raw = await self._fetch(url)
+            return await asyncio.to_thread(shrink_gif, raw, size)
+
+        return await self._cached("gif|" + url + "|" + str(size), produce)
+
+    async def voice(self, url: str) -> bytes:
+        async def produce() -> bytes:
+            raw = await self._fetch(url)
+            return await asyncio.to_thread(to_mp3, raw)
+
+        return await self._cached("voice|" + url, produce)
 
     async def avatar(self, name: str, size: int) -> bytes:
         async def produce() -> bytes:

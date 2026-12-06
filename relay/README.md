@@ -13,6 +13,10 @@ uv venv && uv pip install -e .        # or: python3 -m venv .venv && .venv/bin/p
 .venv/bin/python -m symrelay --demo
 ```
 
+Voice messages need **ffmpeg** on the relay (`sudo apt install ffmpeg`, `brew install ffmpeg`):
+it turns Discord's Opus voice messages into MP3 for the phone, and the phone's recordings into
+real voice messages. Without it everything else works and voice says why it can't.
+
 You get two fake servers and two DMs with chatty fake users who type, @mention you and react to what you send.
 Send `/fail` to see the failed-send state. The startup log prints the address for the phone.
 
@@ -23,8 +27,12 @@ a **QR code**. On your other phone: Discord app → your avatar → **Settings**
 and tap **Log in**. The relay receives your token straight from Discord and saves it to
 `RELAY_TOKEN_FILE` (default `account.token`, owner-only permissions). The token never reaches the N8.
 
-No second phone, or Discord demands a captcha? Paste the token on the server instead (hidden prompt,
-nothing in your shell history), then restart the relay:
+No second phone? The sign-in page has two more tabs: **Token** (type or paste it on the N8) and
+**Computer** (the N8 shows an address like `http://192.168.1.23:8686/482913`; open it on a computer
+on the same WLAN and paste the token there). Either way the token goes to the relay once, is
+checked with Discord, and is stored only here; the N8 keeps no copy.
+
+Or paste the token on the server instead (hidden prompt, nothing in your shell history), then restart the relay:
 
 ```bash
 .venv/bin/python -m symrelay --set-token

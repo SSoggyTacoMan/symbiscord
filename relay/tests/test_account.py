@@ -267,3 +267,25 @@ async def test_qr_login_through_the_account(aiohttp_server, signed_out, monkeypa
     assert acc.signed_in and made == [TOKEN]
     await asyncio.sleep(0.02)
     assert acc.qr.status.state == "done"
+
+
+async def test_token_typed_on_the_phone(signed_out, tmp_path):
+    """POST /login/token: checked with Discord, stored on the relay, never echoed back."""
+    client, relay, acc, made = signed_out
+    seen = []
+
+    async def fake_discord(token):
+        seen.append(token)
+        return token == TOKEN
+
+    acc.check_token = fake_discord
+    r = await client.post("/login/token", json={"token": "hello"}, headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_token" and seen == []
+    other = TOKEN.replace("x", "q")
+    r = await client.post("/login/token", json={"token": other}, headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "token_refused" and not acc.signed_in
+    assert (await client.post("/login/token", json={"token": TOKEN})).status == 401  # needs the key
+    r = await client.post("/login/token", json={"token": "  " + TOKEN + "\n"}, headers=H)
+    body = await r.json()
+    assert r.status == 200 and body["signed_in"] is True and TOKEN not in json.dumps(body)
+    assert made == [TOKEN] and read_token(tmp_path / "account.token") == TOKEN

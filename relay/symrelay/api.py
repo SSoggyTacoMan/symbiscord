@@ -17,7 +17,7 @@ from aiohttp import BodyPartReader, web
 
 from . import __version__
 from .core import BackendError, RateLimited, Relay
-from .media import MediaCache, allowed_url, clamp_size
+from .media import MediaCache, allowed_gif_url, allowed_media_url, allowed_url, clamp_size
 
 log = logging.getLogger("symrelay.api")
 
@@ -228,6 +228,55 @@ async def post_upload(request: web.Request) -> web.Response:
     return jresp({"message": msg})
 
 
+VOICE_MAX = 3 * 1024 * 1024      # a 5-minute AAC/AMR recording fits easily
+
+
+async def post_voice(request: web.Request) -> web.Response:
+    """A voice recording from the phone: multipart with channel, nonce, reply_to, file.
+    Sent to Discord as a real voice message."""
+    if not request.content_type.startswith("multipart/form-data"):
+        return err(400, "bad_upload", "multipart/form-data expected")
+    reader = await request.multipart()
+    fields: dict[str, str] = {}
+    data = None
+    parts = 0
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        parts += 1
+        if parts > 8 or not isinstance(part, BodyPartReader):
+            return err(400, "bad_upload")
+        if part.name == "file" and data is None:
+            data = await _read_part(part, VOICE_MAX)
+        elif part.name in UPLOAD_FIELDS and part.name not in fields:
+            fields[part.name] = (await _read_part(part, 8 * 1024)).decode("utf-8", "replace")
+        else:
+            return err(400, "bad_upload", "unexpected part")
+    if not data:
+        return err(400, "missing_param", "file")
+    msg = await request.app[RELAY].send_voice(
+        _body_int(fields, "channel", required=True),
+        fields["nonce"][:64] if fields.get("nonce") else None,
+        _body_int(fields, "reply_to"),
+        data,
+    )
+    return jresp({"message": msg})
+
+
+async def get_voice(request: web.Request) -> web.Response:
+    """A voice message or audio attachment as MP3, which the N8 can play."""
+    url = request.query.get("u", "")
+    if not allowed_url(url):
+        return err(400, "bad_url", "only Discord CDN URLs are proxied")
+    try:
+        data = await request.app[MEDIA].voice(url)
+    except Exception as e:
+        log.warning("voice fetch failed for %s: %s", url, e)
+        return err(502, "media_failed")
+    return web.Response(body=data, content_type="audio/mpeg", headers={"Cache-Control": "private, max-age=604800"})
+
+
 async def post_edit(request: web.Request) -> web.Response:
     data = await _body(request)
     msg = await request.app[RELAY].edit(
@@ -279,6 +328,12 @@ async def get_pins(request: web.Request) -> web.Response:
     return resp
 
 
+async def get_gifs(request: web.Request) -> web.Response:
+    resp = jresp(await request.app[RELAY].gifs(request.query.get("q", "")))
+    resp.enable_compression()
+    return resp
+
+
 async def post_typing(request: web.Request) -> web.Response:
     data = await _body(request)
     await request.app[RELAY].typing(_body_int(data, "channel", required=True))
@@ -316,8 +371,8 @@ def _image(data: bytes) -> web.Response:
 
 async def media(request: web.Request) -> web.Response:
     url = request.query.get("u", "")
-    if not allowed_url(url):
-        return err(400, "bad_url", "only Discord CDN URLs are proxied")
+    if not allowed_media_url(url):
+        return err(400, "bad_url", "only Discord CDN (and Tenor/Giphy) URLs are proxied")
     size = clamp_size(request.query.get("s"))
     try:
         data = await request.app[MEDIA].image(url, size, request.query.get("shape") == "circle")
@@ -325,6 +380,20 @@ async def media(request: web.Request) -> web.Response:
         log.warning("media fetch failed for %s: %s", url, e)
         return err(502, "media_failed")
     return _image(data)
+
+
+async def gif(request: web.Request) -> web.Response:
+    """An animated GIF shrunk for the phone (render.message_gif makes these paths)."""
+    url = request.query.get("u", "")
+    if not allowed_gif_url(url):
+        return err(400, "bad_url", "only Discord, Tenor and Giphy GIFs are proxied")
+    size = min(clamp_size(request.query.get("s"), 200), 240)
+    try:
+        data = await request.app[MEDIA].gif(url, size)
+    except Exception as e:
+        log.warning("gif fetch failed for %s: %s", url, e)
+        return err(502, "media_failed")
+    return web.Response(body=data, content_type="image/gif", headers={"Cache-Control": "public, max-age=604800"})
 
 
 async def avatar(request: web.Request) -> web.Response:
@@ -351,6 +420,13 @@ async def login_qr_start(request: web.Request) -> web.Response:
     if acc.signed_in:
         return err(409, "already_signed_in")
     acc.qr.start()
+    return jresp(acc.status())
+
+
+async def login_token(request: web.Request) -> web.Response:
+    data = await _body(request)
+    acc = _account(request)
+    await acc.sign_in_with_token(str(data.get("token", ""))[:200])
     return jresp(acc.status())
 
 
@@ -390,12 +466,17 @@ def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     r.add_post("/status", post_status)
     r.add_get("/mentions", get_mentions)
     r.add_get("/pins", get_pins)
+    r.add_get("/gifs", get_gifs)
     r.add_get("/events", events)
     r.add_get("/media", media)
     r.add_get("/avatar", avatar)
+    r.add_get("/gif", gif)
+    r.add_get("/voice", get_voice)
+    r.add_post("/voice", post_voice)
     r.add_get("/login", login_status)
     r.add_post("/login/qr", login_qr_start)
     r.add_get("/login/qr.png", login_qr_png)
+    r.add_post("/login/token", login_token)
     r.add_post("/logout", logout)
 
     async def on_cleanup(app: web.Application) -> None:

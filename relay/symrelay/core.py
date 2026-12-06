@@ -18,7 +18,7 @@ from .highlight import HighlightInput, HighlightRules, is_highlight
 from .hub import Hub
 from .media import clean_photo
 from .ratelimit import TokenBucket
-from .render import EMOJI_KEY_RE, apply_reaction, emojize, snippet
+from .render import EMOJI_KEY_RE, apply_reaction, emojize, gif_result, snippet
 from .store import Store
 
 log = logging.getLogger("symrelay")
@@ -84,6 +84,10 @@ class Backend(Protocol):
     async def set_status(self, status: str) -> None: ...
     async def mentions(self, before: int | None, limit: int) -> MentionsPage: ...
     async def pins(self, channel_id: int) -> list[dict]: ...
+    async def gifs(self, query: str) -> list[dict]: ...  # Discord's raw GIF search entries
+    async def send_voice(
+        self, channel_id: int, nonce: str | None, reply_to: int | None, ogg: bytes, secs: float, waveform: str
+    ) -> dict: ...
 
 
 class Relay:
@@ -371,6 +375,29 @@ class Relay:
 
         return await self._once(nonce, post)
 
+    async def send_voice(self, channel_id: int, nonce: str | None, reply_to: int | None, data: bytes) -> dict:
+        """A recording from the phone, sent as a real Discord voice message (OGG/Opus +
+        duration + waveform, converted here with ffmpeg)."""
+        from .media import to_voice_message
+
+        if self.backend.channel_info(channel_id) is None:
+            raise BackendError(404, "unknown_channel")
+        generation = self._session_gen
+        backend = self.backend
+
+        async def post() -> dict:
+            try:
+                ogg, secs, wave = await asyncio.to_thread(to_voice_message, data)
+            except RuntimeError as e:
+                raise BackendError(501, "no_ffmpeg", str(e))
+            except ValueError as e:
+                raise BackendError(400, "bad_audio", str(e))
+            if generation != self._session_gen or backend is not self.backend:
+                raise BackendError(409, "session_changed", "sign-in changed while preparing the recording")
+            return await backend.send_voice(channel_id, nonce, reply_to, ogg, secs, wave)
+
+        return await self._once(nonce, post)
+
     async def _once(self, nonce: str | None, post) -> dict:
         """Run `post()` once per nonce: a retry of a send already performed (or still being
         performed) gets the same answer instead of a second message. Rate limited."""
@@ -471,6 +498,12 @@ class Relay:
         if self.backend.channel_info(channel_id) is None:
             raise BackendError(404, "unknown_channel")
         return {"channel": str(channel_id), "messages": await self.backend.pins(channel_id)}
+
+    async def gifs(self, query: str) -> dict:
+        """GIF picker: search, or trending when the query is empty."""
+        query = " ".join((query or "").split())[:80]
+        raw = await self.backend.gifs(query)
+        return {"query": query, "gifs": [g for g in (gif_result(x) for x in raw[:30]) if g]}
 
     async def typing(self, channel_id: int) -> None:
         if self.backend.channel_info(channel_id) is None:

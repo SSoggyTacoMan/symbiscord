@@ -6,17 +6,23 @@ calls a "self-bot" and forbids: the account can be terminated. The owner chose t
 The token is the whole account. It lives only here, in a 0600 file on the relay
 (RELAY_TOKEN_FILE), never in the phone and never in git. Ways in:
   * QR code: the phone shows the relay's QR, you scan it with the Discord app (remote_auth.py).
+  * Typed or pasted on the phone (or the phone's pairing page): POST /login/token. The
+    token crosses the relay key-protected API once, is checked with Discord, and is
+    then stored here only; the phone keeps no copy.
   * On the server: `symrelay --set-token` (hidden prompt).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
 from typing import Callable
 
-from .core import Relay
+import aiohttp
+
+from .core import BackendError, Relay
 from .remote_auth import RemoteAuth
 
 log = logging.getLogger("symrelay.account")
@@ -52,6 +58,22 @@ def looks_like_token(token: str) -> bool:
     return len(parts) == 3 and all(parts) and len(token.strip()) >= 50 and " " not in token.strip()
 
 
+async def check_with_discord(token: str) -> bool:
+    """Ask Discord who the token belongs to. True = valid, False = Discord refused it.
+    Raises BackendError when Discord can't be asked (network, outage)."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+            async with s.get("https://discord.com/api/v9/users/@me",
+                             headers={"Authorization": token, "User-Agent": "Mozilla/5.0"}) as r:
+                if r.status in (401, 403):
+                    return False
+                if r.status != 200:
+                    raise BackendError(502, "discord_error", "Discord answered " + str(r.status) + ". Try again.")
+                return True
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        raise BackendError(502, "discord_unreachable", "The relay can't reach Discord right now.")
+
+
 class LoggedOut:
     """Backend stand-in while nobody is signed in: an empty Discord."""
 
@@ -65,6 +87,7 @@ class LoggedOut:
     def channel_info(self, channel_id: int): return None
     def bot_role_ids(self, guild_id: int) -> set[int]: return set()
     async def history(self, *a, **k): return []
+    async def gifs(self, *a, **k): return []
     async def send(self, *a, **k): raise RuntimeError("signed out")
     async def typing(self, *a, **k): ...
 
@@ -78,6 +101,7 @@ class Account:
         self.token_file = token_file
         self.make_backend = make_backend
         self.qr = RemoteAuth(self.sign_in)
+        self.check_token = check_with_discord   # tests swap in a fake Discord
 
     @property
     def signed_in(self) -> bool:
@@ -93,6 +117,16 @@ class Account:
     async def sign_in(self, token: str) -> None:
         write_token(self.token_file, token)
         await self._switch(token)
+
+    async def sign_in_with_token(self, token: str) -> None:
+        """A token typed on the phone. Checked with Discord first, so a typo is a clear
+        error on the phone instead of a sign-in that dies a moment later."""
+        token = (token or "").strip()
+        if not looks_like_token(token):
+            raise BackendError(400, "bad_token", "That doesn't look like a Discord token.")
+        if not await self.check_token(token):
+            raise BackendError(400, "token_refused", "Discord refused that token. Copy it again.")
+        await self.sign_in(token)
 
     async def sign_out(self) -> None:
         forget_token(self.token_file)

@@ -534,3 +534,81 @@ async def test_upload_removes_xmp_and_demo_caption_edit_preserves_attachment(env
     assert edited["attachments"] == sent["attachments"]
     assert relay.store.get(mid) == edited
     assert backend._find(cid, mid) == edited
+
+
+async def test_gif_proxy_only_known_hosts(env):
+    client, *_ = env
+    for u in ("https://example.com/a.gif", "http://media.tenor.com/x/a.gif", "https://media.tenor.com/x/a.mp4"):
+        r = await client.get("/gif", params={"u": u}, headers=H)
+        assert r.status == 400, u
+    # Tenor stills are fine for /media (GIF picker previews), other hosts are not.
+    from symrelay.media import allowed_media_url
+    assert allowed_media_url("https://media.tenor.com/abcAAAAe/x.png")
+    assert not allowed_media_url("https://tenor.com.evil.net/x.png")
+
+
+async def test_gif_search_for_the_picker(env):
+    client, *_ = env
+    body = await (await client.get("/gifs", params={"q": "  happy   cat "}, headers=H)).json()
+    assert body["query"] == "happy cat" and len(body["gifs"]) == 3
+    g = body["gifs"][0]
+    assert g["url"].startswith("https://tenor.com/view/")
+    assert g["preview"].startswith("/media?s=112&u=") and g["src"].startswith("/gif?s=200&u=")
+    assert "AAAAM" in g["src"]   # the small rendition, not the full GIF
+
+
+@pytest.mark.skipif(not __import__("shutil").which("ffmpeg"), reason="ffmpeg missing")
+async def test_voice_recording_becomes_a_voice_message(env, tmp_path):
+    import subprocess
+
+    from aiohttp import FormData
+
+    client, relay, backend = env
+    rec = tmp_path / "rec.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=1.5", "-c:a", "aac", str(rec)],
+                   check=True)
+
+    def form(nonce):
+        f = FormData()
+        f.add_field("channel", GENERAL)
+        f.add_field("nonce", nonce)
+        f.add_field("file", rec.read_bytes(), filename="voice.m4a", content_type="audio/mp4")
+        return f
+
+    r = await client.post("/voice", data=form("v1"), headers=H)
+    body = await r.json()
+    assert r.status == 200, body
+    ogg, secs, wave = backend.last_voice
+    assert ogg[:4] == b"OggS" and 1.3 < secs < 1.7 and len(wave) > 10
+    assert body["message"]["voice"]["secs"] == 2 and body["message"]["text"] == ""
+    # Same nonce again: no second voice message.
+    backend.last_voice = None
+    r = await client.post("/voice", data=form("v1"), headers=H)
+    assert r.status == 200 and backend.last_voice is None
+    # Not audio at all.
+    bad = FormData()
+    bad.add_field("channel", GENERAL)
+    bad.add_field("file", b"not audio", filename="x.m4a")
+    r = await client.post("/voice", data=bad, headers=H)
+    assert r.status == 400 and (await r.json())["error"] == "bad_audio"
+
+
+async def test_voice_playback_only_from_discord(env):
+    client, *_ = env
+    r = await client.get("/voice", params={"u": "https://example.com/a.ogg"}, headers=H)
+    assert r.status == 400
+
+
+def test_voice_mapping():
+    import base64
+
+    from symrelay.render import message_voice
+
+    v = message_voice([{"filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 2.5,
+                        "url": "https://cdn.discordapp.com/x/voice-message.ogg",
+                        "waveform": base64.b64encode(bytes([0, 255] * 20)).decode()}])
+    assert v["opus"] and v["secs"] == 3 and len(v["wave"]) == 40 and set(v["wave"]) == {"1", "9"}
+    assert v["src"] == "/voice?u=https%3A%2F%2Fcdn.discordapp.com%2Fx%2Fvoice-message.ogg"
+    m4a = message_voice([{"filename": "v.m4a", "content_type": "audio/mp4", "url": "https://cdn.discordapp.com/v.m4a"}])
+    assert m4a["opus"] is False and m4a["wave"] == ""
+    assert message_voice([{"filename": "a.png", "content_type": "image/png", "url": "https://cdn.discordapp.com/a"}]) is None

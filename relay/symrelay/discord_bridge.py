@@ -17,7 +17,8 @@ import discord
 
 from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
-from .render import MAX_REACTIONS, Resolvers, avatar_path, editable, media_path, reaction, snippet, to_html, to_text
+from .render import (MAX_REACTIONS, Resolvers, avatar_path, editable, media_path, message_gif, message_voice,
+                     reaction, snippet, to_html, to_text)
 
 log = logging.getLogger("symrelay.discord")
 
@@ -204,6 +205,21 @@ class Bridge:
                     "text": snippet(to_text(desc, r), 280),
                     "color": str(e.colour) if e.colour else None,
                 })
+        att_dicts = []
+        for a in m.attachments:
+            d = a.to_dict()
+            if getattr(a, "duration", None) is not None:
+                d["duration_secs"] = a.duration
+            if getattr(a, "waveform", None):
+                import base64
+
+                d["waveform"] = base64.b64encode(a.waveform).decode()
+            att_dicts.append(d)
+        gif = message_gif(att_dicts, [e.to_dict() for e in m.embeds])
+        voice = message_voice(att_dicts)
+        # A message that is only a GIF link shows just the GIF, like Discord does.
+        only_link = bool(gif) and not sys_text and raw.strip() != "" and " " not in raw.strip() \
+            and any(raw.strip() == (e.url or "") for e in m.embeds)
         reactions = []
         for rx in m.reactions[:MAX_REACTIONS]:
             e = rx.emoji
@@ -245,8 +261,8 @@ class Bridge:
                 "color": _color(author),
                 "bot": author.bot,
             },
-            "text": sys_text or text,
-            "html": to_html(raw, r) if not sys_text else "<i>" + sys_text + "</i>",
+            "text": sys_text or ("" if only_link else text),
+            "html": ("<i>" + sys_text + "</i>") if sys_text else ("" if only_link else to_html(raw, r)),
             "system": bool(sys_text),
             "ts": int(m.created_at.timestamp()),
             "edited": m.edited_at is not None,
@@ -256,6 +272,8 @@ class Bridge:
             "reply": reply,
             "attachments": attachments,
             "embeds": embeds,
+            "gif": gif,
+            "voice": voice,
             "reactions": reactions,
             **({"raw": editable(raw)} if mine and not sys_text else {}),
         }
@@ -478,6 +496,55 @@ class Bridge:
             raise BackendError(403, "forbidden", "you can't see this channel's pins")
         except discord.HTTPException as e:
             raise BackendError(502, "discord_error", str(e.text or e)[:200])
+
+    async def send_voice(self, channel_id: int, nonce: str | None, reply_to: int | None,
+                         ogg: bytes, secs: float, waveform: str) -> dict:
+        """Discord's voice-message flow: get an upload URL, PUT the OGG there, then post
+        a message with flag IS_VOICE_MESSAGE (8192), duration and waveform."""
+        from discord.http import Route
+
+        ch = self._channel(channel_id)
+        http = self.client.http
+        try:
+            slot = (await http.get_attachment_urls(
+                channel_id, [{"filename": "voice-message.ogg", "file_size": len(ogg), "id": "0"}]))["attachments"][0]
+            await http.upload_to_cloud(slot["upload_url"], ogg)
+            payload = {
+                "flags": 8192,
+                "content": "",
+                "attachments": [{"id": "0", "filename": "voice-message.ogg",
+                                 "uploaded_filename": slot["upload_filename"],
+                                 "duration_secs": secs, "waveform": waveform}],
+            }
+            if nonce:
+                payload["nonce"] = nonce
+            if reply_to:
+                payload["message_reference"] = {"message_id": str(reply_to), "channel_id": str(channel_id),
+                                                "fail_if_not_exists": False}
+            data = await http.request(Route("POST", "/channels/{channel_id}/messages", channel_id=channel_id),
+                                      json=payload)
+        except discord.Forbidden:
+            raise BackendError(403, "forbidden", "you can't send voice messages here")
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+        except (KeyError, IndexError, TypeError):
+            raise BackendError(502, "discord_error", "unexpected upload answer from Discord")
+        return self.render(discord.Message(state=self.client._connection, channel=ch, data=data))
+
+    async def gifs(self, query: str) -> list[dict]:
+        """Discord's own GIF search (Tenor), as the official clients use it."""
+        from discord.http import Route
+
+        params = {"media_format": "mp4", "provider": "tenor", "locale": "en-US"}
+        try:
+            if query:
+                params["q"] = query
+                data = await self.client.http.request(Route("GET", "/gifs/search"), params=params)
+            else:
+                data = await self.client.http.request(Route("GET", "/gifs/trending-gifs"), params=params)
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+        return data if isinstance(data, list) else []
 
     async def ack(self, channel_id: int, message_id: int) -> None:
         ch = self.client.get_channel(channel_id)

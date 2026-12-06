@@ -25,20 +25,26 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | POST | `/delete` | `{channel, message}` → `{ok}`. Your own messages only. Already gone at Discord counts as done. |
 | POST | `/react` | `{channel, message, emoji, on?}` → `{ok}`. `emoji` is a reaction `key` (the emoji itself, or `name:id` for a custom one); `on:false` removes yours. The change arrives as an `edit` event. `400 bad_emoji` for anything else. |
 | POST | `/upload` | `multipart/form-data` with `channel`, `content?` (the caption), `nonce?`, `reply_to?` and `file` (a JPEG or PNG, ≤ 1 MiB) → `{message}`. The relay re-encodes anything that isn't already a clean JPEG (EXIF stripped, ≤ 2560 px). Same nonce and rate-limit rules as `/messages`. `400 bad_photo` for anything that isn't such a picture, `413 too_big`. Direct mode takes JSON instead, with `path` (a picture file on the phone) in place of `file`. |
+| POST | `/voice` | `multipart/form-data` with `channel`, `nonce?`, `reply_to?` and `file` (a recording: AAC/M4A, AMR or WAV, ≤ 3 MiB, ≤ 5 min) → `{message}`. The relay converts it with ffmpeg to OGG/Opus, measures its length and waveform, and sends a real Discord **voice message**. Same nonce and rate-limit rules. `400 bad_audio` (not audio, too short), `501 no_ffmpeg`. Direct mode takes JSON with `path` instead and sends the recording as an audio file (it can't encode Opus). |
+| GET | `/voice?u=<discord cdn url>` | A voice message or audio attachment as MP3 (mono, 32 kbit/s), which the N8 can play. Direct mode has no transcoder: it downloads plain audio files itself and can't play Opus voice messages. |
+| GET | `/gifs[?q=text]` | GIF picker: Discord's own Tenor search, trending when `q` is empty → `{query, gifs:[{url, title, preview, src, w, h}]}`. Send `url` as a normal message (Discord turns it into the GIF); `preview` is a still for the grid, `src` the animation. |
+| GET | `/gif?u=<url>&s=16..240` | An animated GIF shrunk for the phone (≤ 90 frames, ~1.5 MiB). Discord, Tenor and Giphy media hosts only. Direct mode loads the (already small) GIF itself. |
 | POST | `/status` | `{status}` (`online`, `idle`, `dnd`, `invisible`) → `{status}`. Saved to the account's settings, like the official clients. Everyone's phones get a `presence` event. `400 bad_status` otherwise. |
 | GET | `/mentions[?before=ID][&limit=1..50]` | Recent pings (Discord keeps a week), newest first: `{messages:[...], more, next}`; ask for `before=next` to page on (`next` can point past pings the phone can't open). Each message also has `where`: `"#general · Server"`, `"@Name"` for a DM, or a group DM's name. Only channels the phone can open. |
 | GET | `/pins?channel=ID` | `{channel, messages:[...]}`: the channel's pinned messages, most recently pinned first |
 | POST | `/typing` | `{channel}`: shows "you are typing" on Discord for ~10 s |
 | POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
 | GET | `/events?since=SEQ&epoch=E[&channel=ID][&timeout=0..30]` | Long-poll, see below |
-| GET | `/media?u=<discord cdn url>&s=16..360[&shape=circle]` | Downscaled JPEG (q60 ≤160 px, q70 above). Only Discord CDN hosts are proxied. |
+| GET | `/media?u=<discord cdn url>&s=16..360[&shape=circle]` | Downscaled JPEG (q60 ≤160 px, q70 above; first frame of a GIF). Only Discord CDN hosts, and Tenor/Giphy media for GIF stills, are proxied. |
 | GET | `/avatar?name=X&s=N` | Generated round letter avatar (JPEG) |
 | GET | `/login` | `{signed_in, ready, user, qr:{state, serial, user?, error?, expires_in?}}`. QR states: `idle starting qr scanned done expired cancelled failed` |
 | POST | `/login/qr` | Start a QR sign-in (no-op if one is running; `409` when already signed in) |
+| POST | `/login/token` | `{token}`: sign in with a token typed on the phone (or sent from the phone's computer pairing page). The relay checks it with Discord first (`400 bad_token` if it isn't shaped like one, `400 token_refused` if Discord says no, `502` if Discord can't be asked), then stores it like a QR sign-in → the `/login` status. |
 | GET | `/login/qr.png` | The current QR code (PNG, black on white), `404` unless state is `qr`. Add `?n=<serial>` to defeat image caching |
 | POST | `/logout` | `{confirm:"yes"}`: delete the token and sign out. Everyone's phones get a `tree` event and re-bootstrap |
 
-The token itself never crosses this API in either direction (relay mode).
+In relay mode the token never comes back out of this API, and the phone never stores it. It goes
+in only once, on `/login/token`, when you type it on the phone instead of scanning a QR code.
 
 ### Direct mode
 
@@ -72,9 +78,16 @@ Differences:
   "attachments": [{"name": "img.jpg", "size": 12345, "image": true, "w": 800, "h": 600, "thumb": "/media?s=240&u=…"}],
   "embeds": [{"title": "…", "text": "…", "color": "#5865f2"}],
   "reactions": [{"key": "👍", "label": ":thumbs_up:", "n": 3, "me": true}],
+  "gif": {"src": "/gif?s=200&u=…", "thumb": "/media?s=240&u=…", "w": 498, "h": 280} | null,
+  "voice": {"src": "/voice?u=…", "secs": 7, "wave": "1359753124…", "opus": true} | null,
   "raw": ":thumbs_up: content as sent, for the edit box (your own messages only)"
 }
 ```
+
+`gif` is the message's first GIF (a `.gif` attachment, or a Tenor/Giphy embed mapped to a small
+real GIF); a message that is only the GIF's link has empty `text`/`html`, like Discord shows it.
+`voice` is a voice message or audio attachment: `wave` is 40 digits 1–9 (Discord's waveform),
+`opus` says it is OGG/Opus (direct mode can't play those).
 
 `reactions` changes arrive as `edit` events with the whole message; an `edit` event is not by
 itself an edit (`edited` says that).
