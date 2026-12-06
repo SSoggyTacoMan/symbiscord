@@ -3,6 +3,13 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — First automatic build: voice recorder fix
+
+- The first push build on `main` (after PR #2) failed in `native/voicerecorder.cpp`: the header
+  forward-declared `QAudioCaptureSource` / `QMediaRecorder` inside `QTM_BEGIN_NAMESPACE`, but the
+  Qt SDK's Symbian QtMobility declares them in the global namespace, so the names clashed. The
+  header now includes the real QtMobility headers. This was the first compile of the voice code.
+
 ## 2026-12-06 — Releases from main
 
 - `build-sis.yml` now also runs on pushes to `main` that touch `phone/` (or the build scripts),

@@ -10,12 +10,11 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
-#include <qmobilityglobal.h>
-
-QTM_BEGIN_NAMESPACE
-class QAudioCaptureSource;
-class QMediaRecorder;
-QTM_END_NAMESPACE
+// The real headers, not forward declarations: the Qt SDK's Symbian QtMobility declares
+// these classes outside the QtMobility namespace, so a forward declaration inside
+// QTM_BEGIN_NAMESPACE made a second, clashing class. The headers know where they live.
+#include <qaudiocapturesource.h>
+#include <qmediarecorder.h>
 
 class QTimer;
 
