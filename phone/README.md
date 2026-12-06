@@ -11,7 +11,7 @@ in direct mode (Reborn CFW) the app talks to Discord itself ([DIRECT-MODE.md](..
 | `main.cpp` | Tiny launcher. Loads QML from the memory card if present (dev loop), else from the `.sis` |
 | `qml/main.qml` | `PageStackWindow`, navigation, mention tone/haptics/banner, clipboard |
 | `qml/Client.qml` | All networking + state: bootstrap, long-poll, reconnect/backoff, outbox, models |
-| `qml/ChatPage.qml` | Conversation: header with typing indicator, list, composer, swipe to hop channels |
+| `qml/ChatPage.qml` | Conversation: header with typing indicator, list, composer, swipe to reply / edit / go back |
 | `qml/MessageDelegate.qml` | One message, kept deliberately cheap to render |
 | `qml/HomePage.qml` | Home: DMs, Servers, Mentions and You tabs |
 | `qml/ChannelsPage.qml`, `PinsPage.qml`, `SetupPage.qml` | The other screens |
@@ -21,7 +21,14 @@ in direct mode (Reborn CFW) the app talks to Discord itself ([DIRECT-MODE.md](..
 | `native/` | Direct mode's C/C++: WebSocket + zlib-stream, headers, QR sign-in crypto, image provider |
 | `tests/` | `node --test phone/tests/` (direct mode, with a fake Discord; render parity needs `relay/.venv`) |
 
-## Build the .sis (one time)
+## Get the .sis
+
+**Easiest:** download it from the repo's [Releases](../../../releases). A push to `main` that
+changes `phone/` builds a new one on a Windows runner (`.github/workflows/build-sis.yml`); a build
+that succeeds and isn't cancelled by a newer push is published as `build-<n>`. Any other branch can be built by hand: Actions → *Build .sis* → Run
+workflow, then take the `.sis` from the run's artifacts (manual runs never make a release).
+
+## Build the .sis yourself
 
 You need a Windows machine or VM with the archived **Qt SDK 1.2.1**, which bundles the Symbian
 toolchain, Qt 4.7.4/4.8 and Qt Quick Components 1.1 for Symbian. (This is from memory of the 2012
@@ -55,9 +62,11 @@ The QML can't run on the Mac this was written on (no Qt 4 / Symbian runtime). It
 structurally: all JS parses, the model-flattening logic is unit-tested against real relay output,
 and the relay side is fully tested. These parts rely on platform behaviour I could not execute:
 
-- **Swipe between channels**: the vertical list sits in a horizontal rubber-band `Flickable`.
-  Nested flickables steal drags by direction in Qt 4, but the feel needs tuning on the device
-  (threshold is 70 px in `ChatPage.qml`). The `‹ ›` arrows in the header do the same thing either way.
+- **Swipe to reply / edit / go back**: the vertical list sits in a horizontal rubber-band
+  `Flickable`. Nested flickables steal drags by direction in Qt 4, but the feel needs tuning on the
+  device: `ChatPage.swipeReplyAt` / `swipeEditAt` / `swipeBackAt` (in `contentX`, which Qt 4 moves
+  at half the finger's speed past the edge). If the swiped row moves at the wrong speed, that halving
+  is the factor 2 in the delegate's `slide` binding. Reply and Edit stay in the long-press menu.
 - **Split-screen keyboard**: `ChatPage.kbHeight` lifts the composer by `inputContext.height`.
   If the composer ends up hidden or floating, adjust that one binding.
 - **Mention tone**: `Sound.qml` plays `C:\Data\Symbiscord\sounds\ping.wav` (installed by the

@@ -3,6 +3,45 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — Releases from main
+
+- `build-sis.yml` now also runs on pushes to `main` that touch `phone/` (or the build scripts),
+  then a second job publishes the `.sis` as a GitHub release `build-<run number>` with generated
+  notes. Manual runs of any branch still work and never release.
+- Only the release job (Linux, no toolchain) gets `contents: write`; the Windows build keeps the
+  read-only token. A newer push cancels an older build still running.
+- **Unverified:** the release job hasn't run yet; the first merge to `main` will show it.
+
+## 2026-12-06 — Swipe to reply, edit, go back
+
+- The owner's design, after Discord's app: pull a message right-to-left a little to reply, much
+  further (your own message) to edit; left-to-right goes back to the channel list. Only the touched
+  row slides, and the gap shows a round icon: dim, then blurple with an arrow (Reply), then light
+  grey with a pencil (Edit). Each zone gives a tick, Edit a stronger buzz.
+- Swiping no longer hops channels; the header's `‹ ›` arrows still do.
+- Built on the existing overscroll `Flickable`: the list cancels its sideways movement and only
+  the touched row binds to `contentX`, so other rows don't re-evaluate per frame. The two icons are
+  32 px PNGs drawn with Pillow (`qml/icons/`), since Belle has no reply or pencil icon.
+- **Unverified:** QML only; the distances and the half-speed overshoot need the N8.
+
+## 2026-12-06 — Replies that jump
+
+- Tap the `↳ name: text` line of a reply to centre the original. If it isn't loaded, the chat
+  pages back through history (40 at a time, at most `ChatPage.replyJumpPages` = 5 pages), then
+  says "too far back" or "deleted". A search that fails quietly expires after 30 s, so a later
+  scroll-up doesn't jump. Phone-only: `reply.id` was already in the protocol on both sides.
+- The tap reuses the row's single `MouseArea` (hit-tested against the reply line), so rows stay
+  as light as before.
+- **Unverified:** QML only, needs the CI `.sis` build and the N8.
+
+## 2026-12-06 — `#channel` autocomplete
+
+- Typing `#ge` in a server channel offers that server's text channels as chips; a tap inserts
+  `<#id>`, because Discord only links a channel by its raw mention (a typed `#general` stays text).
+  Not offered in DMs. Phone-only: both modes already render `<#id>`, so the protocol is unchanged.
+- New decision point `ChatPage.rankChannels` (default: prefix matches, then contains, sidebar order).
+- **Unverified:** QML only, needs the CI `.sis` build and the N8.
+
 ## 2026-12-06 — "Discord mobile lite": sign-in, GIFs, voice, composer
 
 Goal from the owner: install the app, it finds the relay or direct mode by itself, sign in

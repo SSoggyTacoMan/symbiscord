@@ -68,7 +68,8 @@ Both modes have the same features; you pick one in Connection settings.
   Opus: it sends your recording as an audio file and plays only plain audio files.
 - **GIFs:** Tenor/Giphy GIFs and `.gif` attachments show a still; tap it to play (one at a time).
   `+` → GIF searches Discord's own GIF picker (trending first); tap to send, hold to preview.
-- **Autocomplete** while typing: `@na` offers people in the conversation, `:fi` offers emoji names.
+- **Autocomplete** while typing: `@na` offers people in the conversation, `#ge` this server's
+  channels (sent as a real channel link), `:fi` offers emoji names.
 - Small animations: new messages slide in, typing dots, badges pop on a new ping, a pulsing record dot.
 - **Send photos:** `+` next to the message box picks a picture from the phone; it's shrunk to at most
   1280 px / 900 KB and re-encoded on the phone, so no EXIF (camera model, location) ever leaves it.
@@ -80,8 +81,12 @@ Both modes have the same features; you pick one in Connection settings.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
 - Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Tap the `↳` line of a reply to jump to the original message; older history loads (up to 200
+  messages back) if it isn't on screen yet.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
-- Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
+- **Swipe a message** right-to-left to reply to it, like Discord's app; swipe much further on your
+  own message to edit it (a blurple arrow, then a grey pencil, shows which you'll get). Swipe
+  left-to-right to go back. Tap `‹ ›` in the header to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,
   a small reconnecting/offline pill (never a dialog), and a clear "can't reach relay" screen with retry and change-relay buttons on launch.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
@@ -142,8 +147,9 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
    letter avatars. QML 1.1 has no cheap circular clip, so the relay does it once and the phone just blits.
 6. **Server list instead of an icon rail/grid.** At 360 px, a list with 48 px icons keeps names and
    counts readable and scales to many servers.
-7. **Swipe = rubber-band overscroll + header arrows.** A full horizontal pager of chat lists would hold
-   several message lists in memory. Overscroll gives the same gesture for one list's cost.
+7. **Swipe = rubber-band overscroll.** A horizontal pager or a draggable item per row would cost
+   memory and touch handling on every row. One overscroll `Flickable` reads the pull, and only the
+   touched row binds to it and slides; one icon at page level fills the gap.
 8. **PyS60 is a pipe test, not a prototype UI.** QML's XHR proved enough to build the real client
    directly. The PyS60 script still gives the "prove the pipe in 2 minutes" moment without the SDK.
 9. **Read markers live on the relay** and follow Discord's own read state, so the phone gets instant
@@ -165,7 +171,7 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 | M1 read + live | Done: relay is tested end to end (65 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish |
-| M4 packaging | Done: the `.sis` builds in CI on a Windows runner |
+| M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
 | Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 65 Node tests incl. render, emoji, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in

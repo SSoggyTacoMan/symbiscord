@@ -1,6 +1,8 @@
 # Builds phone/ into a self-signed Symbiscord .sis for Symbian Belle (Nokia N8/E7).
 #
-# Manual only: Actions tab -> "Build .sis" -> Run workflow. It never runs on push.
+# Runs on its own for every push to main that changes the phone app, and then publishes
+# the .sis as a GitHub release (tag build-<run number>). Any branch can still be built by
+# hand: Actions tab -> "Build .sis" -> Run workflow; a manual run never makes a release.
 #
 # Runs on Windows, natively: the Qt SDK 1.2.1 Symbian toolchain (Qt 4.7.4, GCCE 4.4.1,
 # SBSv2) is Windows software. Under Wine on Linux it hung before printing a line.
@@ -14,13 +16,30 @@
 # Accepted because nothing here is secret: no secrets are used, the repo token is
 # read-only and not persisted, and the runner is thrown away. What the toolchain could
 # do (tamper with the .sis) it could do inside a container too.
+#
+# The release is a separate job on Linux: only it gets write access, and it runs no
+# toolchain code, just uploads the files the build job left.
 name: Build .sis
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    # A Windows runner costs minutes: docs-only or relay-only pushes don't rebuild.
+    paths:
+      - "phone/**"
+      - ".github/workflows/build-sis.yml"
+      - ".github/sdk-fetch.sh"
+      - ".github/sis-build-windows.sh"
 
 permissions:
   contents: read
+
+# Two quick pushes: the newer build replaces the older one instead of running twice.
+# Manual runs get their own group, so one can't cancel a push build and skip its release.
+concurrency:
+  group: build-sis-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   sis:
@@ -56,3 +75,42 @@ jobs:
             out/*.sisx
             build.log
           if-no-files-found: warn
+
+  release:
+    needs: sis
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: Symbiscord-sis
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: build-${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        run: |
+          shopt -s nullglob
+          files=(dist/out/*.sis dist/out/*.sisx dist/*.sis dist/*.sisx)
+          if [ ${#files[@]} -eq 0 ]; then echo "No .sis in the build artifact"; ls -R dist; exit 1; fi
+          short=${SHA:0:7}
+          {
+            echo "Symbiscord for Nokia N8 / Symbian Belle, built from \`$short\` on main."
+            echo
+            echo "Self-signed: install it on a phone with an InstallServer patch (Delight, Reborn CFW). If Qt Quick Components or Qt Mobility are missing, see phone/README.md."
+            echo "Not every build has been tried on a real N8: see the status table in the README."
+            echo
+            echo "## Changes"
+            echo
+          } > notes.md
+          gh release create "$TAG" "${files[@]}" \
+            --target "$SHA" \
+            --title "Symbiscord build ${{ github.run_number }} ($short)" \
+            --notes-file notes.md \
+            --generate-notes

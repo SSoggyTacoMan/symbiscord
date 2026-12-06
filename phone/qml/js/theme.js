@@ -17,6 +17,8 @@ var skeleton   = "#262626";
 // Discord meanings, used sparingly as accents on black.
 var accent     = "#5865f2";   // Discord blurple: BOT tag, "new messages" pill, embed default
 var bgMention  = "#231d0c";   // a message that mentions you
+var swipeIdle  = "#4e5058";   // swipe icon before letting go would do anything
+var swipeEdit  = "#949ba4";   // swipe icon in the edit zone: light grey, unlike Reply's blurple
 var barMention = "#f0b232";
 var green      = "#23a55a";
 var orange     = "#f0b232";

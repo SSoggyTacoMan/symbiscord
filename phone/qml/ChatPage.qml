@@ -1,5 +1,6 @@
 // The conversation. Header (channel, typing), virtualized message list,
-// composer. Swipe left/right to hop channels; long-press a message for actions.
+// composer. Swipe a message left to reply (further on your own: edit), right to go back;
+// long-press a message for actions.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
 import Symbiscord 1.0
@@ -71,13 +72,7 @@ Page {
             MenuItem {
                 text: "Reply"
                 visible: msgMenu.sendState === "" && !msgMenu.systemMsg
-                onClicked: {
-                    if (page.editMid !== "") page.endEdit();
-                    page.replyTo = msgMenu.mid;
-                    page.replyAuthor = msgMenu.author;
-                    page.replyText = msgMenu.body;
-                    composer.forceActiveFocus();
-                }
+                onClicked: page.startReply(msgMenu.mid, msgMenu.author, msgMenu.body)
             }
             MenuItem {
                 text: "Quick reply…"
@@ -258,6 +253,14 @@ Page {
         }
     }
 
+    function startReply(mid, author, body) {
+        if (editMid !== "") endEdit();
+        replyTo = mid;
+        replyAuthor = author;
+        replyText = body;
+        composer.forceActiveFocus();
+    }
+
     // ---- editing your own message in the composer
     function startEdit(mid, raw) {
         if (editMid === "") draftBeforeEdit = composer.text;
@@ -412,7 +415,8 @@ Page {
         onChannelOpened: if (recorder.recording) recorder.cancel()
     }
 
-    // ---- autocomplete: "@na" offers people who spoke here, ":fi" offers emoji names.
+    // ---- autocomplete: "@na" offers people who spoke here, "#ge" this server's channels,
+    // ":fi" emoji names.
     ListModel { id: suggestModel }       // {label, fill}
     property int suggestStart: -1
     property variant emojiNames: []      // filled on first use from emoji.js
@@ -427,6 +431,32 @@ Page {
             else if (query.length > 1 && n.indexOf(query) > 0) contains.push(people[i]);
         }
         return starts.concat(contains).slice(0, max);
+    }
+
+    // Which channels to offer for "#query". `channels` is [{id, name}] in the server's
+    // own sidebar order; returns at most `max`. Default: names that start with the query,
+    // then names that contain it (from two letters on), each kept in sidebar order.
+    function rankChannels(channels, query, max) {
+        var starts = [], contains = [];
+        for (var i = 0; i < channels.length; i++) {
+            var n = channels[i].name.toLowerCase();
+            if (n.indexOf(query) === 0) starts.push(channels[i]);
+            else if (query.length > 1 && n.indexOf(query) > 0) contains.push(channels[i]);
+        }
+        return starts.concat(contains).slice(0, max);
+    }
+
+    // Text channels of the open server, as the sidebar lists them. Empty in DMs:
+    // channelModel then still holds the last server's channels, which can't be linked here.
+    function serverChannels() {
+        var out = [];
+        if (client.currentChannelPrefix !== "#") return out;
+        var model = client.channelModel;
+        for (var i = 0; i < model.count; i++) {
+            var c = model.get(i);
+            if (c.prefix === "#" && /^\d{1,20}$/.test(c.cid)) out.push({ id: c.cid, name: c.name });
+        }
+        return out;
     }
 
     function recentPeople() {
@@ -446,7 +476,7 @@ Page {
         suggestStart = -1;
         if (!client || recorder.recording) return;
         var before = composer.text.substring(0, composer.cursorPosition);
-        var m = /(^|\s)([@:])([^\s@:]{0,32})$/.exec(before);
+        var m = /(^|\s)([@#:])([^\s@#:]{0,32})$/.exec(before);
         if (!m) return;
         var q = m[3].toLowerCase();
         var i;
@@ -459,6 +489,11 @@ Page {
                            : "@" + p.name.replace(/\s/g, "") + " ";
                 suggestModel.append({ label: "@" + p.name, fill: insert });
             }
+        } else if (m[2] === "#") {
+            // Discord links a channel only by its raw <#id>; a typed "#name" stays plain text.
+            var chans = rankChannels(serverChannels(), q, 6);
+            for (i = 0; i < chans.length; i++)
+                suggestModel.append({ label: "#" + chans[i].name, fill: "<#" + chans[i].id + "> " });
         } else {
             if (q.length < 2) return;
             if (emojiNames.length === 0) {
@@ -519,13 +554,51 @@ Page {
         var i = client.indexOfMid(client.focusMid);
         client.focusMid = "";
         if (i < 0) return false;
-        focusIndex = i;
-        list.positionViewAtIndex(i, ListView.Center);
-        settle.restart();
+        showAt(i);
         return true;
     }
 
+    function showAt(i) {
+        focusIndex = i;
+        list.positionViewAtIndex(i, ListView.Center);
+        settle.restart();
+    }
+
+    // ---- replies that jump: tap "↳ name: text" to centre the original message,
+    // loading older pages (40 messages each) until it turns up.
+    property int replyJumpPages: 5      // at most this many pages; each costs a request and memory
+    property string jumpMid: ""         // the original being looked for, else ""
+    property int jumpPagesLeft: 0
+    property variant jumpStarted: 0     // ms clock: variant, since real is a 32-bit float here
+
+    function jumpToMessage(mid) {
+        if (!client || mid === "") return;
+        app.tap();
+        var i = client.indexOfMid(mid);
+        if (i >= 0) { jumpMid = ""; showAt(i); return; }
+        if (!client.moreBefore) { app.toast("The original message was deleted."); return; }
+        jumpMid = mid;
+        jumpPagesLeft = replyJumpPages;
+        jumpStarted = new Date().getTime();
+        client.loadOlder();
+    }
+
+    // Called after each older-history request, also an empty page or an error. A search
+    // that stalls anyway goes stale after 30 s, so a later scroll-up doesn't yank the view.
+    function continueJump(ok) {
+        if (jumpMid === "") return;
+        if (new Date().getTime() - jumpStarted > 30000) { jumpMid = ""; return; }
+        if (!ok) { jumpMid = ""; app.toast("Couldn't load older messages."); return; }
+        var i = client.indexOfMid(jumpMid);
+        if (i >= 0) { jumpMid = ""; showAt(i); return; }
+        if (--jumpPagesLeft > 0 && client.moreBefore) { client.loadOlder(); return; }
+        app.toast(client.moreBefore ? "The original message is too far back."
+                                    : "The original message was deleted.");
+        jumpMid = "";
+    }
+
     function jumpToEnd() {
+        jumpMid = "";                   // "Jump to latest" overrides a reply search still loading
         focusIndex = -1;
         list.positionViewAtEnd();
         settle.restart();
@@ -546,8 +619,9 @@ Page {
             else page.newBelow += count;
         }
         onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
+        onOlderDone: page.continueJump(ok)
         onReloaded: if (!page.showFocus()) page.jumpToEnd()
-        onChannelOpened: page.syncComposer()
+        onChannelOpened: { page.jumpMid = ""; page.syncComposer(); }
     }
 
     // Second pass after layout settles (text wrapping is measured lazily).
@@ -560,7 +634,7 @@ Page {
             page.updateAtBottom();
         }
     }
-    property int focusIndex: -1         // a message being shown (from Mentions), else -1
+    property int focusIndex: -1         // a message being shown (from Mentions or a reply), else -1
 
     Component.onCompleted: syncComposer()
     // Suggestions follow typing after a short pause: a list scan per key would lag.
@@ -644,7 +718,64 @@ Page {
         z: 3
     }
 
-    // ---- messages (inside a horizontal rubber-band Flickable for channel swipes) ----
+    // ---- swipe gestures, like Discord's app. Pull a message right-to-left: a short pull
+    // replies to it, a much longer one edits it (your own messages only). Left-to-right goes
+    // back. Distances are in contentX, which moves half as far as the finger in Qt 4's
+    // overshoot: 40 is about 80 px of finger travel, 110 about 220 px of the 360 px screen.
+    property int swipeReplyAt: 40
+    property int swipeEditAt: 110
+    property int swipeBackAt: 70
+    property string swipeMid: ""        // the message the finger went down on, this touch only
+    property bool swipeCanReply: false
+    property bool swipeCanEdit: false
+    property int swipeZone: 0           // 0 nothing, 1 reply, 2 edit, -1 back: for the hint and a tick
+    property real swipeRowY: 0          // the touched row, in swiper coordinates (for the icon)
+    property real swipeRowH: 0
+
+    function swipeTouched(i, y, h) {
+        swipeRowY = y;
+        swipeRowH = h;
+        var m = client ? client.messageModel.get(i) : null;
+        swipeCanReply = canSwipe(m);
+        swipeCanEdit = swipeCanReply && m.mine && m.raw !== "";
+        swipeMid = swipeCanReply ? m.mid : "";
+    }
+
+    // A touch that ends without a swipe (a tap, a hold, a scroll) forgets its row, so a
+    // later swipe that starts outside any message can't act on it.
+    function swipeForget() {
+        swipeMid = "";
+        swipeCanReply = false;
+        swipeCanEdit = false;
+    }
+
+    function canSwipe(m) {
+        return !!m && m.sendState === "" && !m.isSystem && /^\d{1,20}$/.test(m.mid);
+    }
+
+    function zoneFor(p) {
+        if (p <= -swipeBackAt) return -1;
+        if (swipeCanEdit && p >= swipeEditAt) return 2;
+        if (swipeCanReply && p >= swipeReplyAt) return 1;
+        return 0;
+    }
+
+    function finishSwipe(p) {
+        var zone = zoneFor(p);
+        swipeZone = 0;
+        if (zone === -1) { swipeForget(); saveDraft(); pageStack.pop(); return; }
+        var mid = swipeMid;
+        swipeForget();
+        if (zone === 0 || !client || mid === "") return;
+        // Look the message up again: a delete or a history page may have moved or removed it.
+        var i = client.indexOfMid(mid);
+        var m = i >= 0 ? client.messageModel.get(i) : null;
+        if (!canSwipe(m)) return;
+        if (zone === 2 && m.mine && m.raw !== "") startEdit(m.mid, m.raw);
+        else startReply(m.mid, m.author, m.body);
+    }
+
+    // ---- messages (inside a horizontal rubber-band Flickable for the swipes above) ----
     Flickable {
         id: swiper
         anchors.top: header.bottom
@@ -657,17 +788,28 @@ Page {
         clip: true
         // Remember the furthest sideways pull, decide when the gesture ends.
         // (Uses only Qt Quick 1.0 Flickable API, so it works on every Belle Qt.)
+        // A tick each time the pull reaches a further zone, so reply and edit feel distinct.
         property real pull: 0
-        onContentXChanged: if (Math.abs(contentX) > Math.abs(pull)) pull = contentX
+        onContentXChanged: {
+            if (Math.abs(contentX) <= Math.abs(pull)) return;
+            pull = contentX;
+            var z = page.zoneFor(pull);
+            if (z === page.swipeZone) return;
+            page.swipeZone = z;
+            if (z === 2) page.app.buzz();   // edit: a stronger buzz than reply's tick
+            else page.app.tap();
+        }
         onMovementEnded: {
             var p = pull;
             pull = 0;
-            if (p < -70) page.hop(-1);
-            else if (p > 70) page.hop(1);
+            page.finishSwipe(p);
         }
 
         ListView {
             id: list
+            // Right-to-left the list stays put and only the touched row slides (see the
+            // delegate's slide); left-to-right the whole chat follows the finger, going back.
+            x: Math.max(0, swiper.contentX)
             width: swiper.width
             height: swiper.height
             model: page.client ? page.client.messageModel : null
@@ -676,6 +818,12 @@ Page {
             delegate: MessageDelegate {
                 client: page.client
                 onLongPressed: page.openMenu(index)
+                onReplyTapped: page.jumpToMessage(replyId)
+                onTouched: page.swipeTouched(index, mapToItem(swiper, 0, 0).y, height)
+                // Only the touched row reads contentX, so only it re-evaluates while swiping.
+                // contentX moves half as far as the finger in the overshoot: x2 follows the finger.
+                slide: page.swipeMid !== "" && mid === page.swipeMid ? Math.max(0, swiper.contentX) * 2 : 0
+                onUntouched: page.swipeForget()
             }
             header: Item {
                 width: list.width
@@ -696,6 +844,7 @@ Page {
                 }
             }
             footer: Item { width: list.width; height: 8 }
+            onMovementStarted: page.swipeForget()      // a vertical scroll is not a swipe
             onContentYChanged: {
                 page.updateAtBottom();
                 if (contentY < 300 && movingVertically && page.client) page.client.loadOlder();
@@ -704,24 +853,40 @@ Page {
         }
     }
 
-    // Swipe hints that fade in as you pull sideways.
+    // Swipe hints that fade in as you pull sideways and say what letting go will do.
     Text {
-        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+        textFormat: Text.PlainText
         anchors.verticalCenter: swiper.verticalCenter
         x: 12
-        opacity: Math.min(1, -swiper.contentX / 80)
-        visible: opacity > 0 && page.client && page.client.neighbor(-1) !== ""
-        text: "‹ prev"
-        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
+        opacity: Math.min(1, -swiper.contentX / page.swipeBackAt)
+        visible: opacity > 0
+        text: "‹ Back"
+        color: page.swipeZone === -1 ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
+        font.pixelSize: T.fontSmall; font.bold: true
     }
-    Text {
-        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-        anchors.verticalCenter: swiper.verticalCenter
-        anchors.right: parent.right; anchors.rightMargin: 12
-        opacity: Math.min(1, swiper.contentX / 80)
-        visible: opacity > 0 && page.client && page.client.neighbor(1) !== ""
-        text: "next ›"
-        color: platformStyle.colorNormalLight; font.pixelSize: T.fontSmall; font.bold: true
+    // In the gap the swiped row leaves: a round icon, like Discord's app. Dim until letting
+    // go would do something, blurple with an arrow for Reply, light grey with a pencil for Edit.
+    Item {
+        id: swipeGap
+        property real slide: Math.max(0, swiper.contentX) * 2
+        visible: slide > 4 && page.swipeCanReply
+        anchors.right: parent.right
+        y: swiper.y + page.swipeRowY
+        width: slide
+        height: page.swipeRowH
+        Rectangle {
+            width: 48; height: 48; radius: 24
+            // Centred in the gap, near the top of a tall message.
+            x: Math.max(swipeGap.width - 56, (swipeGap.width - width) / 2)
+            y: Math.min(swipeGap.height / 2, 40) - height / 2
+            scale: Math.min(1, 0.4 + swipeGap.slide / (page.swipeReplyAt * 2) * 0.6)
+            color: page.swipeZone === 2 ? T.swipeEdit : page.swipeZone === 1 ? T.accent : T.swipeIdle
+            Image {
+                anchors.centerIn: parent
+                source: page.swipeZone === 2 ? "icons/edit.png" : "icons/reply.png"
+                sourceSize.width: 32; sourceSize.height: 32
+            }
+        }
     }
 
     Skeleton {

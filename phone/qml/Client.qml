@@ -98,6 +98,7 @@ Item {
 
     signal appended(int count, bool mine)
     signal prepended(int count)
+    signal olderDone(bool ok)       // a loadOlder() request finished: ok even when the page was empty
     signal reloaded()
     signal channelOpened(string cid)
     signal channelGone()
@@ -1146,10 +1147,10 @@ Item {
         request("GET", "/messages?channel=" + cid + "&before=" + first.mid + "&limit=40", null, function (status, d) {
             if (client.currentChannel !== cid || client.connectionId !== conn) return;   // switched away or connection changed while loading
             client.loadingOlder = false;
-            if (status !== 200 || !d) return;
+            if (status !== 200 || !d) { client.olderDone(false); return; }
             client.moreBefore = !!d.more_before;
             var msgs = d.messages;
-            if (!msgs.length) return;
+            if (!msgs.length) { client.olderDone(true); return; }
             var prev = null;
             for (var i = 0; i < msgs.length; i++) {
                 var item = client.decorate(U.toItem(msgs[i]), prev);
@@ -1163,6 +1164,7 @@ Item {
                 messageModel.setProperty(n, "day", U.dayBreak(messageModel.get(n - 1), messageModel.get(n)));
             }
             client.prepended(n);
+            client.olderDone(true);
         }, 20000);
     }
 

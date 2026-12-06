@@ -75,7 +75,7 @@ direct mode:  QML ──same calls, same JSON──> js/direct.js (in the app) �
 | Reconnecting/offline pill, never a dialog | Gateway state (connecting / resuming / ready) → `status` events |
 | Session ended (password change, "log out all devices", ban) → token deleted, sign in again | HTTP 401 or gateway close 4004 → delete the stored token → sign-in page |
 | Sign out from the app | Deletes the stored token, clears caches and read markers, **and signs the token out at Discord** (it was on the phone) |
-| Skeletons, empty states, "N new messages", drafts, swipe between channels, long-press menu | UI only: unchanged |
+| Skeletons, empty states, "N new messages", drafts, swipe to reply/edit/back, long-press menu | UI only: unchanged |
 | Demo mode (fake Discord) | Stays relay-only; direct mode is tested with `phone/tests` instead |
 | Status (Online / Idle / DND / Invisible) | `PATCH /users/@me/settings-proto/1` with a hand-built `PreloadedUserSettings` protobuf, plus gateway op 3; read back from READY's `user_settings_proto` and `USER_SETTINGS_PROTO_UPDATE` |
 | Mentions inbox | `GET /users/@me/mentions` (Discord keeps a week) |

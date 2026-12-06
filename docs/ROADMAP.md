@@ -13,7 +13,7 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 2. **Install ffmpeg on the relay server**, deploy the relay, and check `/health`.
 3. **Hardware pass, relay mode**, using the checklist in [phone/README.md](../phone/README.md#things-that-only-hardware-can-confirm):
    first-run mode probe, all three sign-in methods, live chat, unread badges, mention tone,
-   photos, GIF picker and playback, voice record → send → play, swipe between channels, the split-screen keyboard.
+   photos, GIF picker and playback, voice record → send → play, swipe to reply / edit / go back, the split-screen keyboard.
 4. **Hardware pass, direct mode** on Reborn CFW: TLS 1.2 to Discord and Tenor, the zlib gateway
    over WLAN and 3G, memory with a big account, the QR sign-in RSA timing.
 5. Fix what the phone finds, then note in the README status table what is **verified**.
@@ -23,8 +23,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Threads and forum channels**: read and reply (today they are hidden).
 - **Files other than photos and recordings**: show any attachment with name and size; download
   to `E:\Downloads` through the relay.
-- **Replies that jump**: tap a reply line to scroll to the original message, loading history if needed.
-- **`#channel` autocomplete** in the composer (people and emoji exist already).
 - **Custom server emoji and stickers** as small images instead of `:name:` text.
 - **Profiles**: tap an avatar for name, status, roles and "Message" for a DM.
 - **Search** within a channel (relay-side, using Discord's search endpoint, rate-limited).
@@ -49,7 +47,13 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 
 ## Open decisions for the owner
 
+- `ChatPage.swipeReplyAt` / `swipeEditAt` / `swipeBackAt`: how far a swipe must go (defaults
+  40 / 110 / 70 in `contentX`, about 80 / 220 / 140 px of finger travel). Tune on the N8.
+- `ChatPage.replyJumpPages`: how many pages of 40 older messages a reply tap may load to find
+  the original (default: 5, so 200 messages).
 - `SetupPage.chooseMode(found)`: which mode the first launch picks when both work (default: direct).
 - `ChatPage.rankPeople(people, query, max)`: how `@` suggestions are ordered (default: names that
   start with what you typed, then names that contain it; most recent speaker first within each).
+- `ChatPage.rankChannels(channels, query, max)`: how `#` suggestions are ordered (default: names
+  that start with what you typed, then names that contain it; sidebar order within each).
 - Whether photo and voice uploads stay on by default, given the account-flagging risk the README describes.
