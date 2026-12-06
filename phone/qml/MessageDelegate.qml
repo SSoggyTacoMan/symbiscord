@@ -4,7 +4,10 @@
 //    the exact display size with round avatars pre-baked, so nothing is scaled or masked here.
 //  * Text.StyledText (cheap tag subset) instead of RichText (full HTML layout engine).
 //  * Grouped follow-ups skip avatar + header entirely.
+//  * GIFs show their still; a tap animates that one (only one plays at a time), via a
+//    Loader that is empty for every other row.
 import QtQuick 1.1
+import com.nokia.symbian 1.1
 import "js/theme.js" as T
 import "js/util.js" as U
 
@@ -15,6 +18,18 @@ Item {
 
     width: ListView.view ? ListView.view.width : 360
     height: content.y + content.height + 6
+
+    // A message that just arrived at the bottom slides in once; history never animates.
+    Component.onCompleted: {
+        if (!client || !ListView.view || index !== ListView.view.count - 1 || !client.viewerAtBottom) return;
+        if (new Date().getTime() / 1000 - ts > 15 && sendState === "") return;
+        arrive.start();
+    }
+    ParallelAnimation {
+        id: arrive
+        NumberAnimation { target: row; property: "opacity"; from: 0; to: 1; duration: 180 }
+        NumberAnimation { target: content; property: "x"; from: content.x + 24; to: content.x; duration: 180; easing.type: Easing.OutQuad }
+    }
 
     // ---- day separator -----------------------------------------------------
     Item {
@@ -128,6 +143,90 @@ Item {
             asynchronous: true
             smooth: false
             Rectangle { anchors.fill: parent; color: T.skeleton; visible: thumbImg.status !== Image.Ready }
+
+            Loader {
+                id: anim
+                anchors.fill: parent
+                sourceComponent: gif !== "" && row.client && row.client.playingGif === mid ? animComp : undefined
+            }
+            Component {
+                id: animComp
+                AnimatedImage {
+                    source: row.client ? row.client.mediaUrl(gif) : ""
+                    fillMode: Image.PreserveAspectFit
+                    playing: Qt.application.active
+                    asynchronous: true
+                    smooth: false
+                }
+            }
+            // "GIF" tag on the still; it turns into a spinner while the animation loads.
+            Rectangle {
+                visible: gif !== "" && (anim.status !== Loader.Ready || anim.item.status !== Image.Ready)
+                anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 6
+                width: 40; height: 22; radius: 4
+                color: "#000000"
+                opacity: 0.75
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: anim.status === Loader.Ready ? "…" : "GIF"
+                    color: "white"; font.pixelSize: 12; font.bold: true
+                }
+            }
+        }
+
+        // Voice message: play/pause, waveform (filled up to where it's playing), length.
+        Item {
+            id: voiceRow
+            property bool active: row.client && row.client.playingVoice === mid && mid !== ""
+            property real progress: active && row.client.voiceDur > 0 ? row.client.voicePos / row.client.voiceDur : 0
+            visible: voice !== "" || voiceLocal !== ""
+            width: Math.min(parent.width, 260)
+            height: visible ? 44 : 0
+            Rectangle { anchors.fill: parent; radius: 22; color: T.bgRaised }
+            ToolButton {
+                id: playBtn
+                x: 2; anchors.verticalCenter: parent.verticalCenter
+                width: 40; height: 40
+                flat: true
+                enabled: voice !== ""
+                iconSource: voiceRow.active && row.client.voiceState === "playing"
+                            ? "toolbar-mediacontrol-pause" : "toolbar-mediacontrol-play"
+                onClicked: if (row.client) row.client.playVoice(mid, voice, voiceOpus)
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: 24; height: 24
+                    visible: voiceRow.active && row.client.voiceState === "loading"
+                    running: visible
+                }
+            }
+            Row {
+                id: bars
+                anchors.left: playBtn.right; anchors.leftMargin: 8
+                anchors.right: lenText.left; anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Repeater {
+                    // Discord's waveform as 40 digits 1-9; a flat line when there's none.
+                    model: voiceWave !== "" ? voiceWave.length : 20
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 2
+                        height: voiceWave !== "" ? 3 + parseInt(voiceWave.charAt(index), 10) * 2.6 : 3
+                        color: index < voiceRow.progress * (voiceWave !== "" ? voiceWave.length : 20)
+                               ? "white" : platformStyle.colorNormalMid
+                    }
+                }
+            }
+            Text {
+                id: lenText
+                textFormat: Text.PlainText
+                anchors.right: parent.right; anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                text: U.duration(voiceRow.active && row.client.voicePos > 0 ? row.client.voicePos / 1000 : voiceSecs)
+                color: platformStyle.colorNormalLight
+                font.pixelSize: T.fontSmall
+            }
         }
 
         Text {
@@ -174,6 +273,7 @@ Item {
             width: parent.width
             text: sendState !== "sending" ? sendNote
                 : thumb !== "" && client && client.uploadPct >= 0 ? "Sending photo… " + client.uploadPct + "%"
+                : voiceLocal !== "" && client && client.uploadPct >= 0 ? "Sending voice message… " + client.uploadPct + "%"
                 : "Sending…"
             color: sendState === "failed" ? T.red : platformStyle.colorNormalMid
             font.pixelSize: T.fontTiny
@@ -187,6 +287,8 @@ Item {
         onPressAndHold: row.longPressed()
         onClicked: {
             if (sendState === "failed" && client) client.retry(nonce);
+            else if (voice !== "" && client) client.playVoice(mid, voice, voiceOpus);
+            else if (gif !== "" && client) client.playingGif = client.playingGif === mid ? "" : mid;
         }
     }
 }

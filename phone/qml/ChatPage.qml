@@ -2,8 +2,10 @@
 // composer. Swipe left/right to hop channels; long-press a message for actions.
 import QtQuick 1.1
 import com.nokia.symbian 1.1
+import Symbiscord 1.0
 import "js/theme.js" as T
 import "js/util.js" as U
+import "js/emoji.js" as Emo
 
 Page {
     id: page
@@ -373,6 +375,136 @@ Page {
         }
     }
 
+    // ---- voice messages: Voice (when the box is empty) records; Send or Cancel ends it.
+    property bool canSend: (U.trim(composer.text) !== "" || (photo !== "" && editMid === "")) || editMid !== ""
+    property string recordCid: ""
+    property string recordReply: ""
+    VoiceRecorder {
+        id: recorder
+        onFinished: {
+            // Sent to the conversation it was recorded in, never one swiped to meanwhile.
+            if (page.recordCid === "" || page.client.currentChannel !== page.recordCid) {
+                page.app.toast("Not sent: you left the conversation it was recorded in.");
+                return;
+            }
+            if (ms < 700) {
+                page.app.toast("Too short: hold on a little longer.");
+                return;
+            }
+            if (page.client.sendVoice(path, Math.round(ms / 1000), page.recordReply)) {
+                if (page.replyTo === page.recordReply) { page.replyTo = ""; page.replyText = ""; }
+                page.app.tap();
+                page.jumpToEnd();
+            }
+        }
+        onErrorChanged: if (error !== "") page.app.toast(error)
+    }
+    function startRecording() {
+        if (recorder.recording) return;
+        if (page.client.playingVoice !== "") page.client.stopVoice();
+        recordCid = page.client.currentChannel;
+        recordReply = replyTo;
+        app.buzz();
+        recorder.start();
+    }
+    Connections {
+        target: page.client
+        onChannelOpened: if (recorder.recording) recorder.cancel()
+    }
+
+    // ---- autocomplete: "@na" offers people who spoke here, ":fi" offers emoji names.
+    ListModel { id: suggestModel }       // {label, fill}
+    property int suggestStart: -1
+    property variant emojiNames: []      // filled on first use from emoji.js
+
+    // Who to offer for "@query": people in the loaded conversation, most recent first.
+    // `people` is [{id, name}] newest speaker first; returns at most `max` of them.
+    function rankPeople(people, query, max) {
+        var starts = [], contains = [];
+        for (var i = 0; i < people.length; i++) {
+            var n = people[i].name.toLowerCase();
+            if (n.indexOf(query) === 0) starts.push(people[i]);
+            else if (query.length > 1 && n.indexOf(query) > 0) contains.push(people[i]);
+        }
+        return starts.concat(contains).slice(0, max);
+    }
+
+    function recentPeople() {
+        var seen = {}, out = [];
+        var model = client.messageModel;
+        for (var i = model.count - 1; i >= 0 && out.length < 40; i--) {
+            var m = model.get(i);
+            if (m.mine || m.isSystem || seen[m.authorId]) continue;
+            seen[m.authorId] = true;
+            out.push({ id: m.authorId, name: m.author });
+        }
+        return out;
+    }
+
+    function updateSuggestions() {
+        suggestModel.clear();
+        suggestStart = -1;
+        if (!client || recorder.recording) return;
+        var before = composer.text.substring(0, composer.cursorPosition);
+        var m = /(^|\s)([@:])([^\s@:]{0,32})$/.exec(before);
+        if (!m) return;
+        var q = m[3].toLowerCase();
+        var i;
+        if (m[2] === "@") {
+            var people = rankPeople(recentPeople(), q, 6);
+            for (i = 0; i < people.length; i++) {
+                var p = people[i];
+                // @Name only resolves for one-word names; others get the raw mention.
+                var insert = /\s/.test(p.name) && /^\d{1,20}$/.test(p.id) ? "<@" + p.id + "> "
+                           : "@" + p.name.replace(/\s/g, "") + " ";
+                suggestModel.append({ label: "@" + p.name, fill: insert });
+            }
+        } else {
+            if (q.length < 2) return;
+            if (emojiNames.length === 0) {
+                var names = [], re = /:([^|:]+)\|/g, hit;
+                while ((hit = re.exec(Emo.TABLE)) !== null) names.push(hit[1]);
+                emojiNames = names;
+            }
+            var list = emojiNames;
+            for (i = 0; i < list.length && suggestModel.count < 6; i++)
+                if (list[i].toLowerCase().indexOf(q) === 0)
+                    suggestModel.append({ label: ":" + list[i] + ":", fill: ":" + list[i] + ": " });
+        }
+        if (suggestModel.count > 0) suggestStart = before.length - m[3].length - 1;
+    }
+
+    function applySuggestion(insert) {
+        if (suggestStart < 0) return;
+        var t = composer.text, end = composer.cursorPosition, start = suggestStart;
+        setComposerText(t.substring(0, start) + insert + t.substring(end));
+        composer.cursorPosition = start + insert.length;
+        suggestModel.clear();
+        suggestStart = -1;
+        app.tap();
+    }
+
+    // + next to the message box: what to attach.
+    ContextMenu {
+        id: attachMenu
+        MenuLayout {
+            MenuItem { text: "Photo"; onClicked: page.pickPhoto() }
+            MenuItem { text: "GIF"; onClicked: page.pickGif() }
+        }
+    }
+
+    function pickGif() {
+        var picker = pageStack.push(Qt.resolvedUrl("GifPickerPage.qml"), app.pages({}));
+        var cid = channelId, reply = replyTo;
+        picker.picked.connect(function (url) {
+            if (page.channelId !== cid || client.currentChannel !== cid) return;   // swiped away meanwhile
+            if (client.send(url, reply)) {
+                if (page.replyTo === reply) { page.replyTo = ""; page.replyText = ""; }
+                page.jumpToEnd();
+            }
+        });
+    }
+
     function pickPhoto() {
         var picker = pageStack.push(Qt.resolvedUrl("PhotoPickerPage.qml"), app.pages({}));
         var cid = channelId;
@@ -431,7 +563,10 @@ Page {
     property int focusIndex: -1         // a message being shown (from Mentions), else -1
 
     Component.onCompleted: syncComposer()
+    // Suggestions follow typing after a short pause: a list scan per key would lag.
+    Timer { id: suggestTimer; interval: 150; onTriggered: page.updateSuggestions() }
     onStatusChanged: {
+        if (status !== PageStatus.Active && recorder.recording) recorder.cancel();   // left the chat
         if (!client) return;
         client.chatVisible = (status === PageStatus.Active);
         if (status === PageStatus.Active) {
@@ -479,7 +614,11 @@ Page {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 property bool typing: page.client && page.client.typingText !== ""
-                text: !page.client ? "" : typing ? page.client.typingText
+                property int dots: 0
+                // "is typing" with dots that cycle, like Discord's bouncing ones.
+                Timer { interval: 400; repeat: true; running: parent.typing && Qt.application.active
+                        onTriggered: parent.dots = (parent.dots + 1) % 4 }
+                text: !page.client ? "" : typing ? page.client.typingText.replace(/\u2026$/, "") + ["", ".", "..", "..."][dots]
                       : page.client.currentTopic !== "" ? page.client.currentTopic : page.client.currentGuildName
                 elide: Text.ElideRight
                 color: typing ? T.link : platformStyle.colorNormalMid
@@ -768,6 +907,38 @@ Page {
                 }
             }
 
+            // Autocomplete chips: tap one to complete the word being typed.
+            Flickable {
+                visible: suggestModel.count > 0
+                width: parent.width
+                height: visible ? 40 : 0
+                contentWidth: chips.width
+                flickableDirection: Flickable.HorizontalFlick
+                clip: true
+                Row {
+                    id: chips
+                    spacing: 6
+                    Repeater {
+                        model: suggestModel
+                        Rectangle {
+                            width: chipText.paintedWidth + 24; height: 36; radius: 18
+                            color: chipMouse.pressed ? T.bgPressed : T.bgRaised
+                            border.color: T.line
+                            smooth: true
+                            Text {
+                                id: chipText
+                                textFormat: Text.PlainText
+                                anchors.centerIn: parent
+                                text: label
+                                color: platformStyle.colorNormalLight
+                                font.pixelSize: T.fontSmall
+                            }
+                            MouseArea { id: chipMouse; anchors.fill: parent; onClicked: page.applySuggestion(fill) }
+                        }
+                    }
+                }
+            }
+
             Text {
                 textFormat: Text.PlainText  // remote strings: never auto-detect rich text
                 visible: page.client && page.client.rateNote !== ""
@@ -776,9 +947,54 @@ Page {
                 color: T.orange; font.pixelSize: T.fontTiny
             }
 
+            // While recording: a pulsing dot, the time, Cancel and Send.
             Item {
+                visible: recorder.recording
                 width: parent.width
-                height: Math.max(composer.height, sendBtn.height)
+                height: visible ? T.touch : 0
+                Rectangle {
+                    id: recDot
+                    x: 14; anchors.verticalCenter: parent.verticalCenter
+                    width: 14; height: 14; radius: 7
+                    color: T.red
+                    smooth: true
+                    SequentialAnimation on opacity {
+                        running: recorder.recording
+                        loops: Animation.Infinite
+                        NumberAnimation { to: 0.25; duration: 600; easing.type: Easing.InOutQuad }
+                        NumberAnimation { to: 1; duration: 600; easing.type: Easing.InOutQuad }
+                    }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    anchors.left: recDot.right; anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Recording  " + U.duration(recorder.seconds)
+                    color: platformStyle.colorNormalLight
+                    font.pixelSize: T.fontNormal
+                }
+                Button {
+                    id: recCancel
+                    anchors.right: recSend.left; anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 86; height: T.touch
+                    text: "Cancel"
+                    onClicked: recorder.cancel()
+                }
+                Button {
+                    id: recSend
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 76; height: T.touch
+                    text: "Send"
+                    onClicked: recorder.stop()
+                }
+            }
+
+            Item {
+                visible: !recorder.recording
+                width: parent.width
+                height: visible ? Math.max(composer.height, sendBtn.height) : 0
                 ToolButton {
                     id: attachBtn
                     anchors.left: parent.left
@@ -787,7 +1003,7 @@ Page {
                     width: visible ? T.touch : 0
                     iconSource: "toolbar-add"
                     flat: true
-                    onClicked: page.pickPhoto()
+                    onClicked: attachMenu.open()
                 }
                 TextField {
                     id: composer
@@ -796,7 +1012,11 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     height: T.touch
                     placeholderText: "Message " + (page.client ? page.client.currentChannelPrefix + page.client.currentChannelName : "")
-                    onTextChanged: if (!page.settingText && page.editMid === "" && text !== "" && page.client) page.client.composing()
+                    onTextChanged: {
+                        if (!page.settingText && page.editMid === "" && text !== "" && page.client) page.client.composing();
+                        suggestTimer.restart();
+                    }
+                    onCursorPositionChanged: suggestTimer.restart()
                     Keys.onReturnPressed: page.sendNow()
                     Keys.onEnterPressed: page.sendNow()
                 }
@@ -806,9 +1026,10 @@ Page {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 76
                     height: T.touch
-                    text: page.editMid !== "" ? "Save" : "Send"
-                    enabled: (U.trim(composer.text) !== "" || (page.photo !== "" && page.editMid === "")) && !page.editBusy
-                    onClicked: page.sendNow()
+                    // An empty box offers a voice message instead, like Discord's apps.
+                    text: page.editMid !== "" ? "Save" : page.canSend ? "Send" : "Voice"
+                    enabled: !page.editBusy
+                    onClicked: page.canSend ? page.sendNow() : page.startRecording()
                 }
             }
         }

@@ -6,6 +6,7 @@
         <file>qml/HomePage.qml</file>
         <file>qml/PinsPage.qml</file>
         <file>qml/PhotoPickerPage.qml</file>
+        <file>qml/GifPickerPage.qml</file>
         <file>qml/ChannelsPage.qml</file>
         <file>qml/ChatPage.qml</file>
         <file>qml/MessageDelegate.qml</file>
@@ -16,6 +17,7 @@
         <file>qml/Skeleton.qml</file>
         <file>qml/Haptics.qml</file>
         <file>qml/Sound.qml</file>
+        <file>qml/VoicePlayer.qml</file>
         <file>qml/DirectBackend.qml</file>
         <file>qml/js/theme.js</file>
         <file>qml/js/util.js</file>
