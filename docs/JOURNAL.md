@@ -1,0 +1,72 @@
+# Journal
+
+What got built, when, and what was learned on the way. Newest first. Add an entry for each
+meaningful batch of work; keep it short and say what is still unverified.
+
+## 2026-12-06 — "Discord mobile lite": sign-in, GIFs, voice, composer
+
+Goal from the owner: install the app, it finds the relay or direct mode by itself, sign in
+three ways, then servers, channels, mentions, unreads, DMs, avatars, status, voice messages
+both ways, GIFs, images, good text input and some animation, all live.
+
+- **First run picks the mode.** `SetupPage` probes discord.com and the built-in relay
+  (`js/config.js`, `DEFAULT_RELAY`) in parallel and picks direct if Discord is reachable,
+  else relay. The relay key is never baked into the `.sis`.
+- **Three ways to sign in** (`LoginPage` tabs): QR code (as before), **token** typed on the
+  phone (relay: new `POST /login/token`, checked with Discord before it is kept, never stored on
+  the phone), and **from a computer** like Discord's Wear OS app: `native/pairserver.cpp` serves
+  `http://<wlan-ip>:8686/<6-digit code>` with one form, and the pasted token comes back to QML.
+- **GIFs.** Relay: Discord's own GIF search (`GET /gifs`), Tenor/Giphy mapping to a still plus an
+  animation, `GET /gif` proxy that shrinks GIFs (≤90 frames, ~1.5 MB). Phone: `GifPickerPage`
+  (trending, search with a 700 ms pause, tap to send, hold to preview); in chat a still with a
+  "GIF" tag, tap to play, one at a time.
+- **Voice messages, both ways.** Relay converts with ffmpeg: phone recording → OGG/Opus with
+  Discord's waveform and duration, sent as a real voice message (upload URL flow, flags 8192);
+  Discord voice → MP3 for the N8 (`GET /voice`). Phone: `native/voicerecorder.cpp` (AAC/AMR/WAV,
+  5-minute cap), `VoicePlayer.qml`, waveform row with progress. Direct mode sends the recording
+  as an audio file and can't play Opus: no Opus codec on the phone.
+- **Composer.** `@name` and `:emoji:` suggestion chips; "Voice" replaces Send
+  when the box is empty; a recording bar with a pulsing dot.
+- **Animations.** New messages slide in, animated typing dots, badges pop on new mentions.
+- Tests: relay 65 passing, Node 65 passing (GIF, voice and token parity added).
+- **Unverified:** all new C++/QML (no Qt 4 on the Mac; needs the CI `.sis` build and the N8),
+  QtMobility multimedia in the CI SDK, ffmpeg on the production relay.
+- Lessons: Python's lenient `b64decode` vs a strict JS decoder disagreed on bad waveforms, so
+  both sides are strict now. A second `B64` helper in `direct.js` silently replaced the first
+  and broke an unrelated test. A temporary `Native()` object cleared state in its destructor,
+  so `voiceFolder()` became static.
+
+## 2026-12-04 / 05 — Mobile-app shape: home tabs, status, mentions, pins, photos
+
+- Home screen with **DMs, Servers, Mentions, You** tabs, like Discord's app.
+- **Set status** (online, idle, DND, invisible), saved to the account.
+- **Mentions inbox** (past week, grouped by conversation), with paging past hidden channels.
+- **Pinned messages**, one date heading per day.
+- **Quick replies** (Wear OS style) and **photo sending**: shrunk and re-encoded on the phone,
+  so no EXIF leaves it.
+- **Reactions, edit, delete** in both modes; many race fixes (stale callbacks, history
+  replies from a previous connection, reactions during history loads, drafts capped at 30).
+- Review rounds from CodeRabbit and Sonar fixed in place (JSON length check, image peak memory,
+  composer guard, mention pagination, DM ordering).
+
+## 2026-12-03 — Personal account, direct mode, CI
+
+- The owner switched from a bot to **their own account** (accepted ban risk; README section).
+  Relay sign-in by **QR code** (Discord remote auth) or `--set-token` on the server; rejected
+  tokens are deleted; a stale session can't sign out a new one.
+- **Direct mode**: the relay protocol answered inside the app (`js/direct.js`) on a native layer
+  (TLS WebSocket with zlib-stream, QR sign-in RSA through vendored mbedtls, image provider).
+  Symbian rejects data relocations to `memset`, so mbedtls gets its own `platform_zeroize`.
+- **CI builds the `.sis`** natively on a Windows runner from a community SDK layer checked by
+  digest (Wine on Linux hung). Manual trigger only.
+- Phone restyled as a native Belle app (status bar, toolbar, list rows, menus).
+
+## 2026-12-02 — The first version
+
+- Relay core: SQLite cache, numbered event log with one global long-poll, unread markers, send
+  limiter with nonces, demo backend, media proxy that pre-bakes round avatars.
+- QML client: bootstrap, long-poll, outbox, optimistic send, message delegate tuned for the
+  680 MHz CPU, swipe between channels.
+- PyS60 pipe test, protocol doc, README with the deviations from the brief.
+- Hardening: no rich-text auto-detection on remote strings, no QML loaded from the memory card
+  in release builds, relay certificate pinned on first use.
