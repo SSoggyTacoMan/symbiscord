@@ -108,6 +108,7 @@ function toItem(m) {
         isSystem: !!m.system,
         replyAuthor: m.reply ? m.reply.author : "",
         replyText: m.reply ? m.reply.text : "",
+        replyId: m.reply && m.reply.id ? String(m.reply.id) : "",   // tap the reply line to jump there
         thumb: (att && att.thumb) ? att.thumb : (gif && gif.thumb ? gif.thumb : ""),
         thumbW: (att && att.thumb) ? (att.w || 0) : (gif && gif.w ? gif.w : 0),
         thumbH: (att && att.thumb) ? (att.h || 0) : (gif && gif.h ? gif.h : 0),

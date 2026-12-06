@@ -3,6 +3,16 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-06 — Replies that jump
+
+- Tap the `↳ name: text` line of a reply to centre the original. If it isn't loaded, the chat
+  pages back through history (40 at a time, at most `ChatPage.replyJumpPages` = 5 pages), then
+  says "too far back" or "deleted". A search that fails quietly expires after 30 s, so a later
+  scroll-up doesn't jump. Phone-only: `reply.id` was already in the protocol on both sides.
+- The tap reuses the row's single `MouseArea` (hit-tested against the reply line), so rows stay
+  as light as before.
+- **Unverified:** QML only, needs the CI `.sis` build and the N8.
+
 ## 2026-12-06 — `#channel` autocomplete
 
 - Typing `#ge` in a server channel offers that server's text channels as chips; a tap inserts

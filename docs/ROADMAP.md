@@ -23,7 +23,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Threads and forum channels**: read and reply (today they are hidden).
 - **Files other than photos and recordings**: show any attachment with name and size; download
   to `E:\Downloads` through the relay.
-- **Replies that jump**: tap a reply line to scroll to the original message, loading history if needed.
 - **Custom server emoji and stickers** as small images instead of `:name:` text.
 - **Profiles**: tap an avatar for name, status, roles and "Message" for a DM.
 - **Search** within a channel (relay-side, using Discord's search endpoint, rate-limited).
@@ -48,6 +47,8 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 
 ## Open decisions for the owner
 
+- `ChatPage.replyJumpPages`: how many pages of 40 older messages a reply tap may load to find
+  the original (default: 5, so 200 messages).
 - `SetupPage.chooseMode(found)`: which mode the first launch picks when both work (default: direct).
 - `ChatPage.rankPeople(people, query, max)`: how `@` suggestions are ordered (default: names that
   start with what you typed, then names that contain it; most recent speaker first within each).

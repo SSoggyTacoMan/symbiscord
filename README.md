@@ -81,6 +81,8 @@ Both modes have the same features; you pick one in Connection settings.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
 - Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour), Edit and Delete for your own messages, Copy text, Mention author.
+- Tap the `↳` line of a reply to jump to the original message; older history loads (up to 200
+  messages back) if it isn't on screen yet.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
 - Swipe sideways (or tap `‹ ›` in the header) to hop to the neighbouring channel. Drafts are kept per channel.
 - Skeleton rows while loading, "No messages yet, say hi!", "N new messages ↓" when scrolled up,

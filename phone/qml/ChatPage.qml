@@ -551,10 +551,47 @@ Page {
         var i = client.indexOfMid(client.focusMid);
         client.focusMid = "";
         if (i < 0) return false;
+        showAt(i);
+        return true;
+    }
+
+    function showAt(i) {
         focusIndex = i;
         list.positionViewAtIndex(i, ListView.Center);
         settle.restart();
-        return true;
+    }
+
+    // ---- replies that jump: tap "↳ name: text" to centre the original message,
+    // loading older pages (40 messages each) until it turns up.
+    property int replyJumpPages: 5      // at most this many pages; each costs a request and memory
+    property string jumpMid: ""         // the original being looked for, else ""
+    property int jumpPagesLeft: 0
+    property variant jumpStarted: 0     // ms clock: variant, since real is a 32-bit float here
+
+    function jumpToMessage(mid) {
+        if (!client || mid === "") return;
+        app.tap();
+        var i = client.indexOfMid(mid);
+        if (i >= 0) { jumpMid = ""; showAt(i); return; }
+        if (!client.moreBefore) { app.toast("The original message was deleted."); return; }
+        jumpMid = mid;
+        jumpPagesLeft = replyJumpPages;
+        jumpStarted = new Date().getTime();
+        client.loadOlder();
+    }
+
+    // Called after each page of history lands. A search that failed quietly (no network)
+    // goes stale after 30 s, so a later scroll-up doesn't yank the view away.
+    function continueJump() {
+        if (jumpMid === "") return false;
+        if (new Date().getTime() - jumpStarted > 30000) { jumpMid = ""; return false; }
+        var i = client.indexOfMid(jumpMid);
+        if (i >= 0) { jumpMid = ""; showAt(i); return true; }
+        if (--jumpPagesLeft > 0 && client.moreBefore) { client.loadOlder(); return false; }
+        app.toast(client.moreBefore ? "The original message is too far back."
+                                    : "The original message was deleted.");
+        jumpMid = "";
+        return false;
     }
 
     function jumpToEnd() {
@@ -577,9 +614,9 @@ Page {
             if (page.atBottom || mine) page.jumpToEnd();
             else page.newBelow += count;
         }
-        onPrepended: list.positionViewAtIndex(count, ListView.Beginning)
+        onPrepended: if (!page.continueJump()) list.positionViewAtIndex(count, ListView.Beginning)
         onReloaded: if (!page.showFocus()) page.jumpToEnd()
-        onChannelOpened: page.syncComposer()
+        onChannelOpened: { page.jumpMid = ""; page.syncComposer(); }
     }
 
     // Second pass after layout settles (text wrapping is measured lazily).
@@ -592,7 +629,7 @@ Page {
             page.updateAtBottom();
         }
     }
-    property int focusIndex: -1         // a message being shown (from Mentions), else -1
+    property int focusIndex: -1         // a message being shown (from Mentions or a reply), else -1
 
     Component.onCompleted: syncComposer()
     // Suggestions follow typing after a short pause: a list scan per key would lag.
@@ -708,6 +745,7 @@ Page {
             delegate: MessageDelegate {
                 client: page.client
                 onLongPressed: page.openMenu(index)
+                onReplyTapped: page.jumpToMessage(replyId)
             }
             header: Item {
                 width: list.width

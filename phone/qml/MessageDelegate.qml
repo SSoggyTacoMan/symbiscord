@@ -15,6 +15,7 @@ Item {
     id: row
     property variant client
     signal longPressed()
+    signal replyTapped()
 
     width: ListView.view ? ListView.view.width : 360
     height: content.y + content.height + 6
@@ -111,6 +112,7 @@ Item {
         }
 
         Text {
+            id: replyLine
             textFormat: Text.PlainText  // remote strings: never auto-detect rich text
             visible: replyAuthor !== ""
             width: parent.width
@@ -286,6 +288,11 @@ Item {
         anchors.fill: parent
         onPressAndHold: row.longPressed()
         onClicked: {
+            // The row's one MouseArea also serves the reply line: no extra item per row.
+            if (replyId !== "" && replyLine.visible) {
+                var p = row.mapToItem(replyLine, mouse.x, mouse.y);
+                if (p.y >= -6 && p.y <= replyLine.height + 6) { row.replyTapped(); return; }
+            }
             if (sendState === "failed" && client) client.retry(nonce);
             else if (voice !== "" && client) client.playVoice(mid, voice, voiceOpus);
             else if (gif !== "" && client) client.playingGif = client.playingGif === mid ? "" : mid;

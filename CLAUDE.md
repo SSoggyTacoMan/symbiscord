@@ -131,4 +131,5 @@ C++ or QML, say plainly that it is unverified, and suggest the CI build.
   move items on [docs/ROADMAP.md](docs/ROADMAP.md).
 - The owner is learning. Leave clear, small decision points (with defaults that work) where a
   choice is theirs, and name them in the summary. Current ones: `SetupPage.chooseMode(found)`,
-  `ChatPage.rankPeople(people, query, max)` and `ChatPage.rankChannels(channels, query, max)`.
+  `ChatPage.rankPeople(people, query, max)`, `ChatPage.rankChannels(channels, query, max)`
+  and `ChatPage.replyJumpPages`.
