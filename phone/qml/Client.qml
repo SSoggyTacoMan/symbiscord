@@ -3,6 +3,7 @@
 import QtQuick 1.1
 import "js/util.js" as U
 import "js/state.js" as S
+import "js/mute.js" as Mute
 import "js/pending.js" as Pending
 import "js/config.js" as C
 
@@ -60,6 +61,7 @@ Item {
     property string focusMid: ""          // a message to show when the channel loads (from Mentions)
     property bool chatVisible: false      // ChatPage is the active page
     property bool appActive: Qt.application.active
+    property int muteRev: 0               // bumps when a mute changes: list rows re-read isMuted()
 
     property alias guildModel: guildModel
     property alias channelModel: channelModel
@@ -236,6 +238,8 @@ Item {
         // Drafts survive an app restart; they are cleared on sign-out.
         var d = setting("drafts", "");
         try { S.drafts = d ? (JSON.parse(d) || {}) : {}; } catch (e) { S.drafts = {}; }
+        S.muted = Mute.parse(setting("muted", ""));
+        muteRev++;
     }
     function saveRelay(url, key) {
         url = U.trim(url);
@@ -507,6 +511,7 @@ Item {
                 S.outbox = [];
                 S.drafts = {};
                 setSetting("drafts", "");
+                clearMutes();
                 outboxGen++;
                 stopVoice();
                 native.clearVoiceCache();   // recordings and played voice messages
@@ -902,7 +907,7 @@ Item {
                 }
             }
         }
-        if (e.ping) {
+        if (e.ping && pingAllowedIn(e.channel)) {
             var pch = S.channels[e.channel];
             var pname = String(e.ping.channel_name || "");
             if (pch && (pch.kind === "dm" || pch.kind === "group")) {
@@ -911,6 +916,31 @@ Item {
                 ping(e.ping.author, e.ping.text, "#" + pname, e.channel);
             }
         }
+    }
+
+    // ======================================================================
+    // Mute (this phone only; see js/mute.js)
+    // ======================================================================
+    function isMuted(id) { return Mute.has(S.muted, id); }
+    // A channel row is muted if the channel is, or its whole server is.
+    function channelMuted(cid) {
+        var ch = S.channels[cid];
+        return Mute.has(S.muted, cid) || (!!ch && ch.guild !== dmGuild && Mute.has(S.muted, ch.guild));
+    }
+    function setMuted(id, on) {
+        if (!Mute.set(S.muted, id, on)) return;
+        setSetting("muted", Mute.serialize(S.muted));
+        muteRev++;
+    }
+    function clearMutes() {
+        S.muted = {};
+        setSetting("muted", "");
+        muteRev++;
+    }
+    function pingAllowedIn(cid) {
+        var ch = S.channels[cid];
+        var dm = !ch || ch.guild === dmGuild;
+        return Mute.pingAllowed(Mute.has(S.muted, cid), !dm && Mute.has(S.muted, ch.guild), dm);
     }
 
     function updateTyping() {

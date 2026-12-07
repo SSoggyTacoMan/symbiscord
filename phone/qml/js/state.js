@@ -12,5 +12,6 @@ var typing = {};          // user name -> ms timestamp of last typing event
 var outbox = [];          // [{nonce, channel, content, replyTo, state, sendNote}] not yet confirmed
 var emojis = {};          // guildId -> [{key, label, animated}] for the react picker, this session only
 var drafts = {};          // channelId -> composer text
+var muted = {};           // channel, DM or server id -> 1, muted on this phone (js/mute.js)
 var pollXhr = null;       // in-flight long-poll XHR (a variant property would hold a useless copy)
 var lastTypingSent = 0;   // ms; never in a QML `real` (32-bit float on Symbian ARM)

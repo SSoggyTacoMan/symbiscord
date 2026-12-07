@@ -18,6 +18,11 @@ Page {
     Menu {
         id: menu
         content: MenuLayout {
+            MenuItem {
+                text: page.client && page.client.muteRev >= 0 && page.client.isMuted(page.client.currentGuild)
+                      ? "Unmute this server" : "Mute this server"
+                onClicked: page.app.toggleMute(page.client.currentGuild)
+            }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
             MenuItem { text: "Connection settings"; onClicked: page.app.openSetup(false) }
             MenuItem { text: "Sign out of Discord"; onClicked: page.app.confirmSignOut() }
@@ -60,7 +65,10 @@ Page {
 
         delegate: ListItem {
             id: item
+            // Muted here, or the whole server is: dim, no unread dot (mentions still count).
+            property bool muted: page.client && page.client.muteRev >= 0 && page.client.channelMuted(cid)
             onClicked: page.app.openChat(cid)
+            onPressAndHold: page.app.muteMenuFor(cid)
 
             ListItemText {
                 id: hash
@@ -80,6 +88,7 @@ Page {
                 elide: Text.ElideRight
                 // No `mode` passed: ListItemText would overwrite this binding on press.
                 color: item.mode === "pressed" ? platformStyle.colorPressed
+                     : item.muted ? platformStyle.colorNormalDark
                      : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
             }
             Badge {
@@ -87,7 +96,7 @@ Page {
                 anchors.right: item.paddingItem.right
                 anchors.verticalCenter: parent.verticalCenter
                 mentions: model.mentions
-                unread: model.hasUnread && model.mentions === 0
+                unread: model.hasUnread && model.mentions === 0 && !item.muted
             }
         }
     }

@@ -41,6 +41,19 @@ PageStackWindow {
         })
     }
 
+    // Long-press on a DM, server or channel row: mute or unmute it on this phone.
+    ContextMenu {
+        id: muteMenu
+        property string target: ""
+        property bool muted: false
+        MenuLayout {
+            MenuItem {
+                text: muteMenu.muted ? "Unmute notifications" : "Mute notifications"
+                onClicked: app.toggleMute(muteMenu.target)
+            }
+        }
+    }
+
     // QML 1 has no clipboard API, but TextEdit can copy its own selection.
     TextEdit { id: clip; visible: false }
 
@@ -70,6 +83,18 @@ PageStackWindow {
         if (channelName.charAt(0) === "#") where = " in " + channelName;
         else if (channelName !== "" && channelName !== author) where = " in " + channelName;
         toast(author + where + ": " + text);
+    }
+
+    function muteMenuFor(id) {
+        muteMenu.target = id;
+        muteMenu.muted = client.isMuted(id);
+        muteMenu.open();
+    }
+    function toggleMute(id) {
+        if (!id) return;
+        var on = !client.isMuted(id);
+        client.setMuted(id, on);
+        toast(on ? "Muted on this phone: no sound or pop-ups." : "Unmuted.");
     }
 
     function pages(extra) {

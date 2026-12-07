@@ -45,6 +45,11 @@ Page {
         content: MenuLayout {
             MenuItem { text: "Jump to latest"; onClicked: page.jumpToEnd() }
             MenuItem { text: "Pinned messages"; onClicked: { page.saveDraft(); page.app.openPins(); } }
+            MenuItem {
+                text: page.client && page.client.muteRev >= 0 && page.client.isMuted(page.client.currentChannel)
+                      ? "Unmute notifications" : "Mute notifications"
+                onClicked: page.app.toggleMute(page.client.currentChannel)
+            }
             MenuItem { text: "Quick message…"; onClicked: page.openQuick("") }
             MenuItem { text: "Reload channel"; onClicked: page.client.openChannel(page.client.currentChannel, true) }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }

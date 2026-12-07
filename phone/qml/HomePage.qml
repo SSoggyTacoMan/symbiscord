@@ -104,7 +104,9 @@ Page {
                 delegate: ListItem {
                     id: item
                     height: Math.max(implicitHeight, 60)
+                    property bool muted: page.client && page.client.muteRev >= 0 && page.client.isMuted(cid)
                     onClicked: page.app.openChat(cid)
+                    onPressAndHold: page.app.muteMenuFor(cid)
 
                     Image {
                         id: dmIcon
@@ -127,6 +129,7 @@ Page {
                         elide: Text.ElideRight
                         // No `mode` passed: ListItemText would overwrite this binding on press.
                         color: item.mode === "pressed" ? platformStyle.colorPressed
+                             : item.muted ? platformStyle.colorNormalDark
                              : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
                     }
                     Badge {
@@ -134,7 +137,7 @@ Page {
                         anchors.right: item.paddingItem.right
                         anchors.verticalCenter: parent.verticalCenter
                         mentions: model.mentions
-                        unread: model.hasUnread && model.mentions === 0
+                        unread: model.hasUnread && model.mentions === 0 && !item.muted
                     }
                 }
             }
@@ -172,7 +175,9 @@ Page {
                     id: sItem
                     height: Math.max(implicitHeight, 64)
                     subItemIndicator: true
+                    property bool muted: page.client && page.client.muteRev >= 0 && page.client.isMuted(gid)
                     onClicked: page.app.openGuild(gid)
+                    onPressAndHold: page.app.muteMenuFor(gid)
 
                     Image {
                         id: sIcon
@@ -194,6 +199,7 @@ Page {
                         text: name
                         elide: Text.ElideRight
                         color: sItem.mode === "pressed" ? platformStyle.colorPressed
+                             : sItem.muted ? platformStyle.colorNormalDark
                              : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
                     }
                     Badge {
@@ -202,7 +208,7 @@ Page {
                         anchors.right: sItem.paddingItem.right; anchors.rightMargin: platformStyle.graphicSizeSmall + platformStyle.paddingMedium
                         anchors.verticalCenter: parent.verticalCenter
                         mentions: model.mentions
-                        unread: model.hasUnread && model.mentions === 0
+                        unread: model.hasUnread && model.mentions === 0 && !sItem.muted
                     }
                 }
             }
