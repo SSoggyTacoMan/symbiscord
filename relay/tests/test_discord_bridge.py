@@ -75,18 +75,19 @@ def test_render_uses_snapshot_only_for_forward(bridge, reference_type):
         assert result["gif"] is None
 
 
-async def test_forward_bridge_uses_partial_message_and_renders_result(bridge, monkeypatch):
-    result = object()
-    partial = SimpleNamespace(forward=AsyncMock(return_value=result))
+async def test_forward_bridge_sends_a_forward_reference_with_the_nonce(bridge, monkeypatch):
+    result, ref = object(), object()
+    partial = SimpleNamespace(to_reference=Mock(return_value=ref))
     source = SimpleNamespace(get_partial_message=Mock(return_value=partial))
-    destination = object()
+    destination = SimpleNamespace(send=AsyncMock(return_value=result))
     monkeypatch.setattr(bridge, "_channel", {1: source, 2: destination}.__getitem__)
     render = Mock(return_value={"id": "4", "channel": "2"})
     monkeypatch.setattr(bridge, "render", render)
 
-    assert await bridge.forward(1, 3, 2) == {"id": "4", "channel": "2"}
+    assert await bridge.forward(1, 3, 2, "n1") == {"id": "4", "channel": "2"}
     source.get_partial_message.assert_called_once_with(3)
-    partial.forward.assert_awaited_once_with(destination)
+    partial.to_reference.assert_called_once_with(fail_if_not_exists=True, type=discord.MessageReferenceType.forward)
+    destination.send.assert_awaited_once_with(reference=ref, nonce="n1")
     render.assert_called_once_with(result)
 
 
@@ -97,12 +98,13 @@ async def test_forward_bridge_uses_partial_message_and_renders_result(bridge, mo
 ])
 async def test_forward_bridge_maps_discord_errors(bridge, monkeypatch, exception, upstream_status, status, code):
     response = SimpleNamespace(status=upstream_status, reason="Discord error")
-    partial = SimpleNamespace(forward=AsyncMock(side_effect=exception(response, "failure")))
+    partial = SimpleNamespace(to_reference=Mock(return_value=object()))
     source = SimpleNamespace(get_partial_message=Mock(return_value=partial))
-    monkeypatch.setattr(bridge, "_channel", {1: source, 2: object()}.__getitem__)
+    destination = SimpleNamespace(send=AsyncMock(side_effect=exception(response, "failure")))
+    monkeypatch.setattr(bridge, "_channel", {1: source, 2: destination}.__getitem__)
 
     with pytest.raises(BackendError) as err:
-        await bridge.forward(1, 3, 2)
+        await bridge.forward(1, 3, 2, None)
 
     assert (err.value.status, err.value.code) == (status, code)
 
