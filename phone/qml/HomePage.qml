@@ -1,5 +1,6 @@
 // Home: Discord mobile's layout on a Belle phone. Four tabs under the title strip:
-//   DMs       your conversations, most recent first (like Discord's Messages tab)
+//   Chats     like Discord's Wear OS app: every DM, plus the server channels that pinged
+//             you or that you opened lately; pings and unread first (Client.rankChats)
 //   Servers   your servers; a server opens its channel list (ChannelsPage)
 //   Mentions  recent pings from everywhere; tap one to open that conversation
 //   You       your status (Online / Idle / Do Not Disturb / Invisible) and the app's settings
@@ -57,7 +58,7 @@ Page {
         id: header
         title: tabs.currentTab === serversTab ? "Servers"
              : tabs.currentTab === mentionsTab ? "Mentions"
-             : tabs.currentTab === youTab ? "You" : "Direct Messages"
+             : tabs.currentTab === youTab ? "You" : "Chats"
         client: page.client
     }
 
@@ -67,7 +68,7 @@ Page {
         width: parent.width
         TabButton {
             tab: dmsTab
-            text: page.client && page.client.dmMentions > 0 ? "DMs (" + page.client.dmMentions + ")" : "DMs"
+            text: page.client && page.client.chatMentions > 0 ? "Chats (" + page.client.chatMentions + ")" : "Chats"
         }
         TabButton { tab: serversTab; text: "Servers" }
         TabButton { tab: mentionsTab; text: "Mentions" }
@@ -89,7 +90,8 @@ Page {
             if (currentTab === mentionsTab && page.connected) page.client.loadMentions(false);
         }
 
-        // ---------------------------------------------------------------- DMs
+        // ---------------------------------------------------------------- Chats
+        // (still `dmsTab` and saved as "dms": the setting outlives the rename)
         Item {
             id: dmsTab
             anchors.fill: parent
@@ -98,13 +100,16 @@ Page {
                 id: dmList
                 anchors.fill: parent
                 clip: true
-                model: page.client ? page.client.dmModel : null
+                model: page.client ? page.client.chatModel : null
                 cacheBuffer: 400
 
                 delegate: ListItem {
                     id: item
                     height: Math.max(implicitHeight, 60)
+                    // Chats holds server channels too: muted if the channel or its server is.
+                    property bool muted: page.client && page.client.muteRev >= 0 && page.client.channelMuted(cid)
                     onClicked: page.app.openChat(cid)
+                    onPressAndHold: page.app.muteMenuFor(cid)
 
                     Image {
                         id: dmIcon
@@ -117,24 +122,37 @@ Page {
                         smooth: false
                         Rectangle { anchors.fill: parent; radius: width / 2; color: T.skeleton; visible: dmIcon.status !== Image.Ready }
                     }
-                    ListItemText {
-                        textFormat: Text.PlainText  // remote strings: never auto-detect rich text
-                        role: "Title"
+                    // A server channel shows its server underneath; a DM is one line.
+                    Column {
                         anchors.left: dmIcon.right; anchors.leftMargin: platformStyle.paddingLarge
                         anchors.right: dmBadge.left; anchors.rightMargin: platformStyle.paddingMedium
                         anchors.verticalCenter: parent.verticalCenter
-                        text: name
-                        elide: Text.ElideRight
-                        // No `mode` passed: ListItemText would overwrite this binding on press.
-                        color: item.mode === "pressed" ? platformStyle.colorPressed
-                             : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
+                        ListItemText {
+                            textFormat: Text.PlainText  // remote strings: never auto-detect rich text
+                            role: "Title"
+                            width: parent.width
+                            text: name
+                            elide: Text.ElideRight
+                            // No `mode` passed: ListItemText would overwrite this binding on press.
+                            color: item.mode === "pressed" ? platformStyle.colorPressed
+                                 : item.muted ? platformStyle.colorNormalDark
+                                 : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
+                        }
+                        ListItemText {
+                            textFormat: Text.PlainText
+                            role: "SubTitle"
+                            width: parent.width
+                            visible: sub !== ""
+                            text: sub
+                            elide: Text.ElideRight
+                        }
                     }
                     Badge {
                         id: dmBadge
                         anchors.right: item.paddingItem.right
                         anchors.verticalCenter: parent.verticalCenter
                         mentions: model.mentions
-                        unread: model.hasUnread && model.mentions === 0
+                        unread: model.hasUnread && model.mentions === 0 && !item.muted
                     }
                 }
             }
@@ -147,7 +165,7 @@ Page {
                 width: parent.width - 48
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
-                text: "No direct messages yet."
+                text: "No chats yet. Open a server to start one."
                 color: platformStyle.colorNormalMid
                 font.pixelSize: T.fontNormal
             }
@@ -172,7 +190,9 @@ Page {
                     id: sItem
                     height: Math.max(implicitHeight, 64)
                     subItemIndicator: true
+                    property bool muted: page.client && page.client.muteRev >= 0 && page.client.isMuted(gid)
                     onClicked: page.app.openGuild(gid)
+                    onPressAndHold: page.app.muteMenuFor(gid)
 
                     Image {
                         id: sIcon
@@ -194,6 +214,7 @@ Page {
                         text: name
                         elide: Text.ElideRight
                         color: sItem.mode === "pressed" ? platformStyle.colorPressed
+                             : sItem.muted ? platformStyle.colorNormalDark
                              : hasUnread ? platformStyle.colorNormalLight : platformStyle.colorNormalMid
                     }
                     Badge {
@@ -202,7 +223,7 @@ Page {
                         anchors.right: sItem.paddingItem.right; anchors.rightMargin: platformStyle.graphicSizeSmall + platformStyle.paddingMedium
                         anchors.verticalCenter: parent.verticalCenter
                         mentions: model.mentions
-                        unread: model.hasUnread && model.mentions === 0
+                        unread: model.hasUnread && model.mentions === 0 && !sItem.muted
                     }
                 }
             }

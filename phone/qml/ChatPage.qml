@@ -7,6 +7,8 @@ import Symbiscord 1.0
 import "js/theme.js" as T
 import "js/util.js" as U
 import "js/emoji.js" as Emo
+import "js/emojibar.js" as EB
+import "js/emojipics.js" as EP
 
 Page {
     id: page
@@ -45,6 +47,11 @@ Page {
         content: MenuLayout {
             MenuItem { text: "Jump to latest"; onClicked: page.jumpToEnd() }
             MenuItem { text: "Pinned messages"; onClicked: { page.saveDraft(); page.app.openPins(); } }
+            MenuItem {
+                text: page.client && page.client.muteRev >= 0 && page.client.isMuted(page.client.currentChannel)
+                      ? "Unmute notifications" : "Mute notifications"
+                onClicked: page.app.toggleMute(page.client.currentChannel)
+            }
             MenuItem { text: "Quick message…"; onClicked: page.openQuick("") }
             MenuItem { text: "Reload channel"; onClicked: page.client.openChannel(page.client.currentChannel, true) }
             MenuItem { text: "Reconnect"; onClicked: page.client.start() }
@@ -67,7 +74,46 @@ Page {
         property bool mine: false
         property string raw: ""
         property string reactions: ""
+        property string cid: ""
         MenuLayout {
+            // One-tap reactions, like Discord's Wear OS app: your five most used (rankEmoji).
+            // A plain MenuItem so the menu lays it out; the cells take the taps themselves.
+            MenuItem {
+                id: reactBar
+                text: ""
+                visible: msgMenu.sendState === "" && barModel.count > 0
+                Row {
+                    anchors.centerIn: parent
+                    Repeater {
+                        model: barModel
+                        Item {
+                            width: Math.floor(reactBar.width / 5)
+                            height: reactBar.height
+                            // Black like the pictures' baked-in background; a blurple ring: you reacted with it.
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 52; height: 44; radius: 10
+                                color: cellArea.pressed ? T.bgPressed : T.bgChat
+                                border.width: picked ? 2 : 0
+                                border.color: T.accent
+                            }
+                            Image {
+                                anchors.centerIn: parent
+                                width: EP.SIZE; height: EP.SIZE
+                                sourceSize.width: EP.SIZE; sourceSize.height: EP.SIZE
+                                source: src
+                                asynchronous: true
+                                smooth: false
+                            }
+                            MouseArea {
+                                id: cellArea
+                                anchors.fill: parent
+                                onClicked: page.reactFromBar(key, picked)
+                            }
+                        }
+                    }
+                }
+            }
             MenuItem { text: msgMenu.when; onClicked: {} }
             MenuItem {
                 text: "Reply"
@@ -80,7 +126,7 @@ Page {
                 onClicked: page.openQuick(msgMenu.mid)
             }
             MenuItem {
-                text: "React…"
+                text: "More reactions…"
                 visible: msgMenu.sendState === ""
                 onClicked: page.openReactions()
             }
@@ -151,6 +197,8 @@ Page {
         msgMenu.mine = m.mine;
         msgMenu.raw = m.raw;
         msgMenu.reactions = m.reactions;
+        msgMenu.cid = client.currentChannel;
+        fillReactBar(m.sendState === "" ? m.reactions : null);
         msgMenu.when = m.sendState === "" ? "Sent " + U.fullTime(m.ts) : "Not sent yet";
         var url = /https?:\/\/[^\s<>"']+/.exec(m.body);
         msgMenu.link = url ? cleanLink(url[0]) : "";
@@ -166,6 +214,57 @@ Page {
         ["\uD83D\uDE22", ":crying_face:"], ["\uD83D\uDE4F", ":folded_hands:"],
         ["\uD83D\uDD25", ":fire:"], ["\uD83C\uDF89", ":party_popper:"]
     ]
+
+    // ---- the reaction bar (top of the long-press menu)
+    ListModel { id: barModel }    // key, src, picked (you reacted with it)
+
+    // DECISION POINT for the owner: which five emoji the bar offers.
+    // uses: {key: {n: times you reacted with it, t: last time (ms), g: server id for a
+    // server's own emoji}}; defaults: the fallback keys, in order; guild: where you are.
+    // Default: your most used first (ties: most recent), then the defaults. A server's own
+    // emoji only shows in its server (elsewhere Discord wants Nitro).
+    function rankEmoji(uses, defaults, guild, max) {
+        var used = [];
+        for (var k in uses) {
+            var u = uses[k];
+            if (!u || (u.g && u.g !== guild)) continue;
+            used.push({ key: k, n: u.n | 0, t: u.t || 0 });
+        }
+        used.sort(function (a, b) { return b.n - a.n || b.t - a.t; });
+        var out = [], seen = {};
+        for (var i = 0; i < used.length && out.length < max; i++) {
+            out.push(used[i].key);
+            seen[EB.twemojiName(used[i].key)] = true;    // ❤ and ❤️ are one emoji
+        }
+        for (var j = 0; j < defaults.length && out.length < max; j++) {
+            if (seen[EB.twemojiName(defaults[j])]) continue;
+            out.push(defaults[j]);
+        }
+        return out;
+    }
+
+    function emojiSource(key) {
+        var p = EB.picture(key, EP.BUNDLED, EP.BASE, EP.SIZE);
+        return p.local ? p.local : page.client.mediaUrl(p.media);
+    }
+
+    function fillReactBar(reactionsJson) {
+        barModel.clear();
+        if (reactionsJson === null) return;
+        var defaults = [];
+        for (var i = 0; i < quickReactions.length; i++) defaults.push(quickReactions[i][0]);
+        var keys = rankEmoji(client.emojiUses(), defaults, client.currentGuild, 5);
+        var have = EB.mine(reactionsJson);
+        for (var j = 0; j < keys.length; j++)
+            barModel.append({ key: keys[j], src: emojiSource(keys[j]), picked: !!have[EB.reactionId(keys[j])] });
+    }
+
+    function reactFromBar(key, picked) {
+        msgMenu.close();
+        if (msgMenu.cid !== page.client.currentChannel) return;   // swiped away meanwhile
+        page.client.react(msgMenu.cid, msgMenu.mid, key, !picked);
+        page.app.tap();
+    }
 
     function openReactions() {
         reactModel.clear();

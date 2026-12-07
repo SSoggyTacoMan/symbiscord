@@ -10,6 +10,8 @@
 //    multipart/form-data (XHR can't send binary), to Discord or to the relay.
 //  - Voice: upload a recording (VoiceRecorder) the same way, and download a voice
 //    message to a file the phone's audio player can open.
+//  - A system pop-up (Belle's discreet popup) for mentions while the app is in the
+//    background: it shows over the home screen and other apps, which QML can't do.
 
 #ifndef SYMBISCORD_NATIVE_H
 #define SYMBISCORD_NATIVE_H
@@ -107,6 +109,10 @@ public:
     Q_INVOKABLE QString voiceDir() const { return voiceFolder(); }
     static QString voiceFolder();           // where recordings and downloads live
     Q_INVOKABLE void clearVoiceCache();
+
+    // Show a short system pop-up over whatever is on screen. Tapping it is meant to
+    // bring Symbiscord to the front. Plain text only. Does nothing off Symbian.
+    Q_INVOKABLE void systemNotify(const QString &title, const QString &text);
 
 signals:
     void downloadDone(int id, const QString &path);

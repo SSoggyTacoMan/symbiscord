@@ -115,10 +115,16 @@ static QThreadStorage<QNetworkAccessManager *> t_nam;
 
 static QByteArray fetch(const QUrl &url)
 {
-    // Discord's CDN, plus Tenor's and Giphy's media hosts for GIF stills (the GIF picker).
+    // Discord's CDN, plus Tenor's and Giphy's media hosts for GIF stills (the GIF picker),
+    // plus one pinned Twemoji release's 72x72 PNGs for emoji the reaction bar doesn't bundle
+    // (same rule as TWEMOJI_RE in relay/symrelay/media.py).
     const QString host = url.host().toLower();
     const bool gifHost = host == QLatin1String("media.tenor.com") || host == QLatin1String("media.giphy.com");
-    if (url.scheme() != QLatin1String("https") || !(Native::isDiscordCdn(host) || gifHost))
+    const QRegExp twemoji(  // not static: QRegExp isn't safe to share between loader threads
+        QLatin1String("^/gh/jdecked/twemoji@17\\.0\\.3/assets/72x72/[0-9a-f]{1,6}(-[0-9a-f]{1,6}){0,9}\\.png$"));
+    const bool emojiPic = host == QLatin1String("cdn.jsdelivr.net") && url.port(443) == 443
+                          && !url.hasQuery() && twemoji.exactMatch(url.path());
+    if (url.scheme() != QLatin1String("https") || !(Native::isDiscordCdn(host) || gifHost || emojiPic))
         return QByteArray();  // never a general-purpose fetcher
     if (!t_nam.hasLocalData())
         t_nam.setLocalData(new QNetworkAccessManager);

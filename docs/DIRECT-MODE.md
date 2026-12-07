@@ -83,6 +83,7 @@ direct mode:  QML ──same calls, same JSON──> js/direct.js (in the app) �
 | Forward a message | `POST /channels/{to}/messages` with `message_reference.type = 1`, like `Message.forward()`; received forwards render from `message_snapshots[0]` like the relay |
 | React with a server's own emoji | `GET /guilds/{id}/emojis` when the picker opens (the gateway's emoji lists are dropped in `wire.c` to save memory); same list as the relay (`emojiChoices`, parity-tested) |
 | Send a photo | `native.uploadPhoto`: shrinks and re-encodes the picture on a worker thread (no EXIF), then a multipart create-message (`payload_json` + `files[0]`) through the app's network manager. Only Discord's create-message URL or the relay's `/upload` are accepted |
+| One-tap reaction bar | Same as relay mode: bundled pictures, otherwise the image provider fetches the same Twemoji release (`imageprovider.cpp` allows exactly that path on `cdn.jsdelivr.net`, like `TWEMOJI_RE` in `media.py`) or the server emoji from Discord's CDN |
 | Edit, delete, remove a reaction | PATCH / DELETE through `native.httpCustom` (Qt 4.7's XMLHttpRequest refuses those verbs) |
 
 | Sign in with a token, or from a computer | Same as relay mode: the token field and the phone's pairing page (`native/pairserver.cpp`) both call `/login/token`, which here stores the token on the phone |

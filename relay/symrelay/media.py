@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import io
 import logging
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -40,11 +41,20 @@ def allowed_url(url: str) -> bool:
 
 GIF_HOSTS = ("media.tenor.com", "media.giphy.com")
 
+# Emoji pictures the phone has no font for (the reaction bar). One pinned Twemoji
+# release on one host, and only its 72x72 PNG files: never anything else on jsDelivr.
+# Keep the version in step with phone/tools/gen_emoji_pics.py and imageprovider.cpp.
+TWEMOJI_RE = re.compile(r"https://cdn\.jsdelivr\.net/gh/jdecked/twemoji@17\.0\.3/assets/72x72/[0-9a-f]{1,6}(?:-[0-9a-f]{1,6}){0,9}\.png")
+
+
+def allowed_twemoji_url(url: str) -> bool:
+    return bool(TWEMOJI_RE.fullmatch(url))  # fullmatch: `$` would let a trailing newline in
+
 
 def allowed_media_url(url: str) -> bool:
-    """Discord's CDNs, plus Tenor's and Giphy's media hosts (GIF stills and the GIF picker).
-    Fixed hosts only, so the relay never becomes an open proxy."""
-    if allowed_url(url):
+    """Discord's CDNs, Tenor's and Giphy's media hosts (GIF stills and the GIF picker),
+    and Twemoji's pictures. Fixed hosts only, so the relay never becomes an open proxy."""
+    if allowed_url(url) or allowed_twemoji_url(url):
         return True
     try:
         p = urlparse(url)

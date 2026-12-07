@@ -24,6 +24,7 @@ PageStackWindow {
     // Optional QtMobility pieces, loaded so a missing module can't stop the app.
     Loader { id: haptics; source: "Haptics.qml" }
     Loader { id: sound; source: "Sound.qml" }
+    Loader { id: profile; source: "Profile.qml" }
 
     InfoBanner { id: banner }
 
@@ -39,6 +40,19 @@ PageStackWindow {
         onAccepted: client.signOut(function (ok) {
             if (!ok) app.toast("Couldn't sign out. Try again.");
         })
+    }
+
+    // Long-press on a DM, server or channel row: mute or unmute it on this phone.
+    ContextMenu {
+        id: muteMenu
+        property string target: ""
+        property bool muted: false
+        MenuLayout {
+            MenuItem {
+                text: muteMenu.muted ? "Unmute notifications" : "Mute notifications"
+                onClicked: app.toggleMute(muteMenu.target)
+            }
+        }
     }
 
     // QML 1 has no clipboard API, but TextEdit can copy its own selection.
@@ -63,13 +77,32 @@ PageStackWindow {
             tap();                                   // already reading it: a subtle nudge
             return;
         }
-        if (sound.status === Loader.Ready) sound.item.ping();
+        // The tone follows the phone's profile (none on Silent), like Messaging does.
+        var toneOk = profile.status !== Loader.Ready || profile.item.toneAllowed();
+        if (toneOk && sound.status === Loader.Ready) sound.item.ping();
         buzz();
         channelName = String(channelName || "");
         var where = "";
         if (channelName.charAt(0) === "#") where = " in " + channelName;
         else if (channelName !== "" && channelName !== author) where = " in " + channelName;
-        toast(author + where + ": " + text);
+        if (Qt.application.active) {
+            toast(author + where + ": " + text);
+        } else {
+            // In the background the in-app banner can't be seen: ask the system instead.
+            native.systemNotify(author + where, text);
+        }
+    }
+
+    function muteMenuFor(id) {
+        muteMenu.target = id;
+        muteMenu.muted = client.isMuted(id);
+        muteMenu.open();
+    }
+    function toggleMute(id) {
+        if (!id) return;
+        var on = !client.isMuted(id);
+        client.setMuted(id, on);
+        toast(on ? "Muted on this phone: no sound or pop-ups." : "Unmuted.");
     }
 
     function pages(extra) {

@@ -45,9 +45,12 @@ Both modes have the same features; you pick one in Connection settings.
   (plain HTTP across your WLAN: use it only on a network you trust, never public Wi-Fi).
   Your DMs, group DMs and every server you're in. In relay mode the token is kept on the relay and
   never stored on the phone (direct mode: see below).
-- Laid out like Discord's mobile app: **DMs**, **Servers**, **Mentions** and **You** tabs on the home
+- Laid out like Discord's mobile app: **Chats**, **Servers**, **Mentions** and **You** tabs on the home
   screen; a server opens its channel list, a channel or DM the conversation. Belle's own status bar,
   toolbar (Back / Options), list rows and menus throughout.
+- **Chats** works like Discord's Wear OS home: one list with every DM, plus the server channels
+  that pinged you or that you opened in the last week (at most 6, so busy servers don't flood it).
+  Pings come first, then unread, then whatever got a message most recently.
 - **Set your status** (Online, Idle, Do Not Disturb, Invisible) on the You tab. It's saved to your
   account like the official apps do, so it sticks and shows on your other devices too.
 <!-- coderabbit-ai-generated:v1 -->
@@ -76,11 +79,22 @@ Both modes have the same features; you pick one in Connection settings.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
-  tone + vibration + banner fires when you're not looking at that channel.
+  tone + vibration + banner fires when you're not looking at that channel. The tone follows the
+  phone's profile (none on Silent). With the app in the background, a system pop-up shows the
+  mention over the home screen or whatever app is open.
+- **Mute** a DM, channel or whole server: long-press it in a list, or Options → Mute. A muted
+  conversation makes no sound, buzz or pop-up and loses its unread dot; mentions still count. Mutes
+  are kept on this phone only: they don't sync with your Discord mute settings (yet).
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
-- Long-press a message: timestamp, Reply, Quick reply, React (your reactions show in the accent colour; quick set or the server's own custom emoji), Forward to a DM or a channel of this server, Edit and Delete for your own messages, Copy text, Mention author. Forwarded messages show with a dim *Forwarded* label.
+- **One-tap reactions:** long-press a message and the menu opens with a row of five emoji pictures,
+  your most used first (👍 ❤️ 😂 😮 😢 until you have favourites). Tap one to react, tap a ringed one
+  to take it back. The phone has no emoji font, so 123 common
+  [Twemoji](https://github.com/jdecked/twemoji) pictures (CC-BY 4.0) ship in the `.sis` (100 KB).
+  Other emoji are fetched once from the same Twemoji release, and a server's own emoji from
+  Discord (animated ones as a still).
+- Long-press a message: timestamp, Reply, Quick reply, More reactions (your reactions show in the accent colour; quick set or the server's own custom emoji), Forward to a DM or a channel of this server, Edit and Delete for your own messages, Copy text, Mention author. Forwarded messages show with a dim *Forwarded* label.
 - Tap the `↳` line of a reply to jump to the original message; older history loads (up to 200
   messages back) if it isn't on screen yet.
 - Type `:thumbs_up:`-style shortcodes (the names the app shows emoji by) and they are sent as the emoji.
@@ -92,7 +106,8 @@ Both modes have the same features; you pick one in Connection settings.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
 Not in v1: files other than photos and recordings, threads/forums, voice *calls* (never), Belle notification-shade
-entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
+entries and a status-bar icon (those need a Symbian indicator plug-in; the tone + system pop-up cover it for now),
+Discord-synced mute settings.
 
 ## Ban risk and Terms of Service: read this
 
@@ -188,11 +203,11 @@ password.
 | Milestone | State |
 |---|---|
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
-| M1 read + live | Done: relay is tested end to end (85 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
+| M1 read + live | Done: relay is tested end to end (86 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
-| M3 comfort | Done: unread, mention tone, avatars/media, polish |
+| M3 comfort | Done: unread, mention tone, avatars/media, polish. Phone-only mute (7 Node tests), profile-aware tone and background pop-ups written, untested on hardware |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 74 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 81 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

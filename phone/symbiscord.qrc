@@ -17,17 +17,144 @@
         <file>qml/Skeleton.qml</file>
         <file>qml/Haptics.qml</file>
         <file>qml/Sound.qml</file>
+        <file>qml/Profile.qml</file>
         <file>qml/VoicePlayer.qml</file>
         <file>qml/DirectBackend.qml</file>
         <file>qml/js/theme.js</file>
         <file>qml/js/util.js</file>
         <file>qml/js/state.js</file>
+        <file>qml/js/mute.js</file>
         <file>qml/js/direct.js</file>
         <file>qml/js/emoji.js</file>
         <file>qml/js/pending.js</file>
         <file>qml/js/config.js</file>
+        <file>qml/js/emojipics.js</file>
+        <file>qml/js/emojibar.js</file>
         <file>qml/sounds/ping.wav</file>
         <file>qml/icons/reply.png</file>
         <file>qml/icons/edit.png</file>
+        <file>qml/emoji/1f44d.png</file>
+        <file>qml/emoji/2764.png</file>
+        <file>qml/emoji/1f602.png</file>
+        <file>qml/emoji/1f62e.png</file>
+        <file>qml/emoji/1f622.png</file>
+        <file>qml/emoji/1f64f.png</file>
+        <file>qml/emoji/1f525.png</file>
+        <file>qml/emoji/1f389.png</file>
+        <file>qml/emoji/1f44e.png</file>
+        <file>qml/emoji/1f62d.png</file>
+        <file>qml/emoji/1f923.png</file>
+        <file>qml/emoji/1f480.png</file>
+        <file>qml/emoji/1f440.png</file>
+        <file>qml/emoji/1f44f.png</file>
+        <file>qml/emoji/1f4af.png</file>
+        <file>qml/emoji/2728.png</file>
+        <file>qml/emoji/2b50.png</file>
+        <file>qml/emoji/1f31f.png</file>
+        <file>qml/emoji/1f4a5.png</file>
+        <file>qml/emoji/26a1.png</file>
+        <file>qml/emoji/1f60d.png</file>
+        <file>qml/emoji/1f60a.png</file>
+        <file>qml/emoji/1f600.png</file>
+        <file>qml/emoji/1f603.png</file>
+        <file>qml/emoji/1f604.png</file>
+        <file>qml/emoji/1f601.png</file>
+        <file>qml/emoji/1f606.png</file>
+        <file>qml/emoji/1f605.png</file>
+        <file>qml/emoji/1f642.png</file>
+        <file>qml/emoji/1f643.png</file>
+        <file>qml/emoji/1f609.png</file>
+        <file>qml/emoji/1f607.png</file>
+        <file>qml/emoji/1f970.png</file>
+        <file>qml/emoji/1f618.png</file>
+        <file>qml/emoji/1f972.png</file>
+        <file>qml/emoji/1f914.png</file>
+        <file>qml/emoji/1f644.png</file>
+        <file>qml/emoji/1f60f.png</file>
+        <file>qml/emoji/1f612.png</file>
+        <file>qml/emoji/1f614.png</file>
+        <file>qml/emoji/1f97a.png</file>
+        <file>qml/emoji/1f633.png</file>
+        <file>qml/emoji/1f610.png</file>
+        <file>qml/emoji/1f611.png</file>
+        <file>qml/emoji/1f636.png</file>
+        <file>qml/emoji/1f62c.png</file>
+        <file>qml/emoji/1f60c.png</file>
+        <file>qml/emoji/1f634.png</file>
+        <file>qml/emoji/1f62a.png</file>
+        <file>qml/emoji/1f971.png</file>
+        <file>qml/emoji/1f922.png</file>
+        <file>qml/emoji/1f974.png</file>
+        <file>qml/emoji/1f975.png</file>
+        <file>qml/emoji/1f976.png</file>
+        <file>qml/emoji/1f92f.png</file>
+        <file>qml/emoji/1f920.png</file>
+        <file>qml/emoji/1f973.png</file>
+        <file>qml/emoji/1f60e.png</file>
+        <file>qml/emoji/1f913.png</file>
+        <file>qml/emoji/1f9d0.png</file>
+        <file>qml/emoji/1f928.png</file>
+        <file>qml/emoji/1f615.png</file>
+        <file>qml/emoji/1f61f.png</file>
+        <file>qml/emoji/1f61e.png</file>
+        <file>qml/emoji/1f629.png</file>
+        <file>qml/emoji/1f62b.png</file>
+        <file>qml/emoji/1f620.png</file>
+        <file>qml/emoji/1f621.png</file>
+        <file>qml/emoji/1f92c.png</file>
+        <file>qml/emoji/1f631.png</file>
+        <file>qml/emoji/1f630.png</file>
+        <file>qml/emoji/1f92d.png</file>
+        <file>qml/emoji/1f92b.png</file>
+        <file>qml/emoji/1f92a.png</file>
+        <file>qml/emoji/1f911.png</file>
+        <file>qml/emoji/1fae1.png</file>
+        <file>qml/emoji/1fae0.png</file>
+        <file>qml/emoji/1f979.png</file>
+        <file>qml/emoji/1fae5.png</file>
+        <file>qml/emoji/1f4a9.png</file>
+        <file>qml/emoji/1f921.png</file>
+        <file>qml/emoji/1f47b.png</file>
+        <file>qml/emoji/1f47d.png</file>
+        <file>qml/emoji/1f916.png</file>
+        <file>qml/emoji/1f44c.png</file>
+        <file>qml/emoji/270c.png</file>
+        <file>qml/emoji/1f44b.png</file>
+        <file>qml/emoji/270b.png</file>
+        <file>qml/emoji/1f4aa.png</file>
+        <file>qml/emoji/1f919.png</file>
+        <file>qml/emoji/1f91e.png</file>
+        <file>qml/emoji/1f64c.png</file>
+        <file>qml/emoji/1f91d.png</file>
+        <file>qml/emoji/1f446.png</file>
+        <file>qml/emoji/261d.png</file>
+        <file>qml/emoji/1f9e1.png</file>
+        <file>qml/emoji/1f49b.png</file>
+        <file>qml/emoji/1f49a.png</file>
+        <file>qml/emoji/1f499.png</file>
+        <file>qml/emoji/1f49c.png</file>
+        <file>qml/emoji/1f5a4.png</file>
+        <file>qml/emoji/1f90d.png</file>
+        <file>qml/emoji/1f494.png</file>
+        <file>qml/emoji/1f496.png</file>
+        <file>qml/emoji/1f495.png</file>
+        <file>qml/emoji/2705.png</file>
+        <file>qml/emoji/2714.png</file>
+        <file>qml/emoji/274c.png</file>
+        <file>qml/emoji/2753.png</file>
+        <file>qml/emoji/2757.png</file>
+        <file>qml/emoji/1f3c6.png</file>
+        <file>qml/emoji/1f451.png</file>
+        <file>qml/emoji/1f48e.png</file>
+        <file>qml/emoji/1f382.png</file>
+        <file>qml/emoji/1f37a.png</file>
+        <file>qml/emoji/2615.png</file>
+        <file>qml/emoji/1f355.png</file>
+        <file>qml/emoji/1f680.png</file>
+        <file>qml/emoji/1f4b0.png</file>
+        <file>qml/emoji/1f4a1.png</file>
+        <file>qml/emoji/1f3b6.png</file>
+        <file>qml/emoji/1f3ae.png</file>
+        <file>qml/emoji/1f4a6.png</file>
     </qresource>
 </RCC>
