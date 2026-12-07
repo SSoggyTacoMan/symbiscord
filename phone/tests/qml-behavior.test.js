@@ -283,11 +283,11 @@ test("mention alerts follow the profile and app visibility, with a fallback when
     client.viewerAtBottom = true;
     info.currentProfile = DeviceInfo.VibProfile;
     ctx.mentioned("Kai", "Hello", "Kai", "10");
-    assert.deepEqual(calls.splice(0), ["buzz", ["system", "Kai", "Hello"]]);
+    assert.deepEqual(calls.splice(0), ["buzz", ["system", "Kai", "Hello", "10"]]);
 
     info.currentProfile = 99;
     ctx.mentioned("Kai", "Hello", "Study group", "10");
-    assert.deepEqual(calls.splice(0), ["sound", "buzz", ["system", "Kai in Study group", "Hello"]]);
+    assert.deepEqual(calls.splice(0), ["sound", "buzz", ["system", "Kai in Study group", "Hello", "10"]]);
 
     profile.status = "error";
     profile.item = null;
@@ -296,4 +296,53 @@ test("mention alerts follow the profile and app visibility, with a fallback when
     assert.deepEqual(calls.splice(0), ["sound", "buzz", ["banner", "Kai in #help: Hello"]]);
     ctx.mentioned("Kai", "Hello", "#help", "10");
     assert.deepEqual(calls, ["tap"]);
+});
+
+test("a tapped pop-up comes forward on that chat over Home, but never over sign-in or setup", () => {
+    const calls = [];
+    const stack = [{ objectName: "home" }, { objectName: "channels" }, { objectName: "chat" }];
+    const pageStack = {
+        get currentPage() { return stack[stack.length - 1]; },
+        get depth() { return stack.length; },
+        pop: () => stack.pop(),
+    };
+    const client = { signedIn: true, currentChannel: "10" };
+    const ctx = methods("main.qml", "openFromPopup", {
+        pageStack, client,
+        native: { bringToForeground: () => calls.push("front") },
+        openChat: (cid) => { calls.push(["open", cid]); stack.push({ objectName: "chat" }); client.currentChannel = cid; },
+    });
+
+    ctx.openFromPopup("10");                       // already reading it: just come forward
+    assert.deepEqual(calls.splice(0), ["front"]);
+    assert.equal(stack.length, 3);
+
+    ctx.openFromPopup("20");                       // another chat: Home underneath, chat on top
+    assert.deepEqual(calls.splice(0), ["front", ["open", "20"]]);
+    assert.deepEqual(stack.map((p) => p.objectName), ["home", "chat"]);
+
+    stack.splice(0, stack.length, { objectName: "login" });
+    ctx.openFromPopup("30");
+    assert.deepEqual(calls.splice(0), ["front"]);
+    stack.splice(0, stack.length, { objectName: "setup" });
+    ctx.openFromPopup("30");
+    assert.deepEqual(calls.splice(0), ["front"]);
+
+    stack.splice(0, stack.length, { objectName: "home" });
+    client.signedIn = false;
+    ctx.openFromPopup("30");
+    assert.deepEqual(calls.splice(0), ["front"]);
+});
+
+test("Back on Home hides like Messaging unless backAtHome says quit", () => {
+    const calls = [];
+    const ctx = methods("main.qml", "backAtHome leaveHome", {
+        Qt: { quit: () => calls.push("quit") },
+        native: { sendToBackground: () => calls.push("hide") },
+    });
+    ctx.leaveHome();
+    assert.deepEqual(calls.splice(0), ["hide"]);
+    ctx.backAtHome = () => "quit";
+    ctx.leaveHome();
+    assert.deepEqual(calls, ["quit"]);
 });

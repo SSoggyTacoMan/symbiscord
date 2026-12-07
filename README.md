@@ -81,7 +81,11 @@ Both modes have the same features; you pick one in Connection settings.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
   tone + vibration + banner fires when you're not looking at that channel. The tone follows the
   phone's profile (none on Silent). With the app in the background, a system pop-up shows the
-  mention over the home screen or whatever app is open.
+  mention over the home screen or whatever app is open; tap it to jump straight into that
+  conversation.
+- **Stays running like Messaging**: Back on the home screen hides Symbiscord behind other apps
+  instead of closing it, so pings keep arriving. Options → Exit really quits. Staying connected
+  costs some battery (one open long-poll); `main.qml backAtHome()` switches Back to quitting.
 - **Mute** a DM, channel or whole server: long-press it in a list, or Options → Mute. A muted
   conversation makes no sound, buzz or pop-up and loses its unread dot; mentions still count. Mutes
   are kept on this phone only: they don't sync with your Discord mute settings (yet).
@@ -205,7 +209,7 @@ password.
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
 | M1 read + live | Done: relay is tested end to end (86 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
-| M3 comfort | Done: unread, mention tone, avatars/media, polish. Phone-only mute (7 Node tests), profile-aware tone and background pop-ups written, untested on hardware |
+| M3 comfort | Done: unread, mention tone, avatars/media, polish. Phone-only mute (7 Node tests), profile-aware tone, background pop-ups that open the chat, and Back hiding like Messaging (2 Node tests) written, untested on hardware |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
 | Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 81 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
 

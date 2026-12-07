@@ -12,6 +12,9 @@
 //    message to a file the phone's audio player can open.
 //  - A system pop-up (Belle's discreet popup) for mentions while the app is in the
 //    background: it shows over the home screen and other apps, which QML can't do.
+//    Tapping it emits notificationTapped with the conversation it was about.
+//  - Hide in the background / come back to the front, like Messaging: Back on the
+//    home screen hides the app instead of closing it, so pings keep arriving.
 
 #ifndef SYMBISCORD_NATIVE_H
 #define SYMBISCORD_NATIVE_H
@@ -35,6 +38,7 @@ class QUrl;
 class QNetworkReply;
 class GalleryThread;
 class PhotoPrepThread;
+class PopupObserver;
 
 class KeygenThread : public QThread
 {
@@ -110,9 +114,15 @@ public:
     static QString voiceFolder();           // where recordings and downloads live
     Q_INVOKABLE void clearVoiceCache();
 
-    // Show a short system pop-up over whatever is on screen. Tapping it is meant to
-    // bring Symbiscord to the front. Plain text only. Does nothing off Symbian.
-    Q_INVOKABLE void systemNotify(const QString &title, const QString &text);
+    // Show a short system pop-up over whatever is on screen. Plain text only. Tapping
+    // it emits notificationTapped(tag) (QML passes the channel id as the tag). Does
+    // nothing off Symbian.
+    Q_INVOKABLE void systemNotify(const QString &title, const QString &text, const QString &tag = QString());
+    // Put Symbiscord behind other apps (it keeps running, like Messaging), or bring it
+    // back to the front. Off Symbian: minimize / raise the window.
+    Q_INVOKABLE void sendToBackground();
+    Q_INVOKABLE void bringToForeground();
+    void popupTapped(int commandId);  // from PopupObserver (Symbian)
 
 signals:
     void downloadDone(int id, const QString &path);
@@ -121,6 +131,7 @@ signals:
     void httpDone(int id, int status, const QString &body, const QString &retryAfter);
     void galleryReady(const QStringList &paths);
     void uploadProgress(int id, int sent, int total);
+    void notificationTapped(const QString &tag);
 
 private slots:
     void keygenDone();
@@ -163,6 +174,9 @@ private:
                        const QString &fileField, const QByteArray &filename, const QByteArray &mime,
                        const QByteArray &data);
     QHash<int, QPointer<QNetworkReply> > m_downloads;
+    PopupObserver *m_popupObserver;     // Symbian only; 0 elsewhere
+    int m_nextPopup;
+    QHash<int, QString> m_popupTags;    // command id -> tag, the last few pop-ups only
 };
 
 #endif

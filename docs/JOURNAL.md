@@ -4,6 +4,19 @@ What got built, when, and what was learned on the way. Newest first. Add an entr
 meaningful batch of work; keep it short and say what is still unverified.
 
 
+## 2026-12-07 — Behave like Symbian's own Messaging
+
+- **Tap the pop-up, land in the chat.** The background pop-up now passes a command id and an
+  observer (`PopupObserver` in `native.cpp`). A tap emits `native.notificationTapped(channel)`;
+  `main.qml openFromPopup` brings the app forward (`TApaTask::BringToForeground`) and opens
+  that conversation over Home, like a tap in Mentions. Not while signing in or setting up.
+- **Back on Home hides instead of quitting** (`Native::sendToBackground`), like Messaging: the
+  long-poll keeps running, so pings keep popping up. Options → Exit still quits. Decision point:
+  `main.qml backAtHome()` (default `"hide"`). New libs: `apgrfx`, `ws32`.
+- No protocol change, so relay and direct mode behave the same. No new tests: it is all Avkon
+  and QML. **Unverified:** compiles only in CI; on hardware, whether the global pop-up really
+  calls the observer, and the battery cost of staying connected.
+
 ## 2026-12-07 — Mute, and pings that behave more like Messaging
 
 - **Mute** a DM, channel or whole server from the phone: long-press its row, or Options → Mute

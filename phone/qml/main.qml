@@ -55,6 +55,12 @@ PageStackWindow {
         }
     }
 
+    // A background pop-up was tapped: come forward on that conversation.
+    Connections {
+        target: native
+        onNotificationTapped: app.openFromPopup(tag)
+    }
+
     // QML 1 has no clipboard API, but TextEdit can copy its own selection.
     TextEdit { id: clip; visible: false }
 
@@ -89,8 +95,33 @@ PageStackWindow {
             toast(author + where + ": " + text);
         } else {
             // In the background the in-app banner can't be seen: ask the system instead.
-            native.systemNotify(author + where, text);
+            native.systemNotify(author + where, text, channelId);
         }
+    }
+
+    // Back on the home screen. Symbian's own Messaging doesn't close there: it goes
+    // behind other apps and keeps receiving, and Options -> Exit really quits.
+    // DECISION (owner): return "hide" to work like Messaging, or "quit" to close the
+    // app like before (then pings stop until you open it again).
+    function backAtHome() {
+        return "hide";
+    }
+    function leaveHome() {
+        if (backAtHome() === "quit") Qt.quit();
+        else native.sendToBackground();
+    }
+
+    function openFromPopup(cid) {
+        native.bringToForeground();
+        var page = pageStack.currentPage;
+        if (!page || !client.signedIn || cid === "") return;
+        // Not while signing in or setting up: those pages own the whole screen.
+        if (page.objectName === "login" || page.objectName === "setup") return;
+        if (page.objectName === "chat" && client.currentChannel === cid) return;
+        // Like opening it from Mentions: Home underneath, the chat on top, so Back
+        // walks up the way it always does.
+        while (pageStack.depth > 1) pageStack.pop(undefined, true);
+        openChat(cid);
     }
 
     function muteMenuFor(id) {

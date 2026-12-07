@@ -79,9 +79,14 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
   `currentProfile` reports; if the module is missing, the tone simply always plays.
 - **Background pop-up** (`Native::systemNotify`, Avkon `CAknDiscreetPopup::ShowGlobalPopupL`):
   put Symbiscord in the background, get pinged, and check a pop-up shows over the home screen.
-  Tapping it should bring Symbiscord forward (our UID is passed, but a Qt app has no Avkon views,
-  so this part is the least certain). The call's signature is from the Symbian^3 SDK headers and
-  is only compile-checked by the CI build.
+  Tapping it should bring Symbiscord forward *on that conversation*: our command observer
+  (`PopupObserver`) gets the tap and QML calls `app.openFromPopup(channel)`, which uses
+  `TApaTask::BringToForeground`. Check both: the app comes forward, and the pinged chat is open
+  with Back leading to Home. The call's signature is from the Symbian^3 SDK headers and is only
+  compile-checked by the CI build.
+- **Back hides, Exit quits** (`Native::sendToBackground`, `TApaTask::SendToBackground`): Back on
+  Home should drop to the home screen with Symbiscord still in the task switcher, and a ping
+  should still pop up. Watch the battery over an hour in the background.
 - **Mute by long-press** on DM, server and channel rows (`ListItem.pressAndHold`): check that a
   long-press opens the Mute menu and doesn't also open the conversation.
 - **Direct mode** (Reborn CFW): TLS 1.2 to discord.com and the gateway, RSA key time on the

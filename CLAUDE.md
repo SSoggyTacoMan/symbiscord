@@ -146,4 +146,4 @@ C++ or QML, say plainly that it is unverified, and suggest the CI build.
   `ChatPage.rankPeople(people, query, max)`, `ChatPage.rankChannels(channels, query, max)`,
   `ChatPage.rankEmoji(uses, defaults, guild, max)`, `Client.rankChats(rows)`,
   `ChatPage.replyJumpPages`, the swipe distances `ChatPage.swipeReplyAt` / `swipeEditAt` / `swipeBackAt`,
-  and `mute.js pingAllowed(channelMuted, guildMuted, isDm)`.
+  `mute.js pingAllowed(channelMuted, guildMuted, isDm)`, and `main.qml backAtHome()`.

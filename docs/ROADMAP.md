@@ -38,8 +38,9 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 
 - **Belle notification-shade entries and a status-bar icon** for unread mentions (a Symbian
   universal-indicator plug-in). The background pop-up (2026-12-07) is the first step.
-- **Open the pinged conversation** when the background pop-up is tapped, not just the app.
-- **Background mode**: keep the long-poll alive with the app in the background, with a battery budget.
+- **Background battery budget**: Back now hides the app and the long-poll keeps running
+  (2026-12-07). Measure the drain on the N8; if it's bad, poll slower while hidden.
+- **Home-screen widget** (Belle's HS widget publishing API): latest pings on the home screen.
 - **Opus in direct mode**: a small Opus encoder/decoder in the native layer, so direct mode can
   send and play real voice messages without the relay.
 - **Light theme** for daylight, and a font-size setting.
@@ -70,4 +71,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - `Client.rankChats(rows)`: the order of the Chats tab (default: pings, then unread, then most
   recent activity, then Discord's DM order). `Client.chatOpensMax` / `chatOpenDays` (6 / 7):
   how many opened server channels stay in Chats, and for how long.
+- `main.qml backAtHome()`: what Back on the home screen does (default: `"hide"`, like Messaging:
+  the app keeps running and pings keep popping up; `"quit"` closes it as before).
 - Whether photo and voice uploads stay on by default, given the account-flagging risk the README describes.
