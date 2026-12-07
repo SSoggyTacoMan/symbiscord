@@ -419,18 +419,24 @@ async def test_pins(env):
 
 async def test_forward(env):
     client, relay, backend = env
-    src = backend._history[int(GENERAL)][-1]
+    src = await backend.send_photo(int(GENERAL), "original caption", None, None, b"demo photo", "photo.jpg")
     body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "fwd-1"}
     r = await client.post("/forward", json=body, headers=H)
     assert r.status == 200
     msg = (await r.json())["message"]
     assert msg["channel"] == EMPTY and msg["mine"] and "raw" not in msg
     assert msg["text"] == src["text"]
+    assert msg["attachments"] == src["attachments"]
     assert msg["html"].startswith('<font color="#949ba4"><i>Forwarded</i></font>')
     # The same nonce again is the same forward, not a second one.
     again = await (await client.post("/forward", json=body, headers=H)).json()
     assert again["message"]["id"] == msg["id"]
     assert sum(1 for m in backend._history[int(EMPTY)] if m["id"] == msg["id"]) == 1
+    # Forwarding a forward passes the original on under one label, not two.
+    again2 = await (await client.post("/forward", json={"channel": EMPTY, "message": msg["id"], "to": GENERAL,
+                                                       "nonce": "fwd-4"}, headers=H)).json()
+    assert again2["message"]["html"] == msg["html"]
+    relay.bucket.tokens = relay.bucket.capacity  # the checks below are about refusals, not the limit
     bad = dict(body, to="123", nonce="fwd-2")
     assert (await client.post("/forward", json=bad, headers=H)).status == 404
     gone = dict(body, message="1", nonce="fwd-3")
@@ -490,6 +496,46 @@ async def test_bridge_forward_retry_uses_upstream_nonce(env, monkeypatch, accept
     assert len(calls) == 2 and calls[0] == calls[1]
     assert len(accepted) == 1
 
+
+
+async def test_forward_and_send_share_rate_limit(env):
+    client, _, backend = env
+    src = backend._history[int(GENERAL)][-1]
+    body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "shared-limit"}
+
+    first = await client.post("/forward", json=body, headers=H)
+    assert first.status == 200
+    forwarded = (await first.json())["message"]
+
+    sent = await client.post("/messages", json={"channel": GENERAL, "content": "ordinary send"}, headers=H)
+    assert sent.status == 200
+    retry = await client.post("/forward", json=body, headers=H)
+    assert retry.status == 200
+    assert (await retry.json())["message"] == forwarded
+
+    limited = await client.post("/forward", json=dict(body, nonce="new-forward"), headers=H)
+    assert limited.status == 429
+    error = await limited.json()
+    assert error["error"] == "rate_limited" and error["retry_after"] > 0
+    assert [m["id"] for m in backend._history[int(EMPTY)]] == [forwarded["id"]]
+
+
+async def test_forward_retry_after_source_access_changes(env, monkeypatch):
+    client, _, backend = env
+    source = backend._history[int(GENERAL)][-1]
+    body = {"channel": GENERAL, "message": source["id"], "to": EMPTY, "nonce": "source-access"}
+    first = await client.post("/forward", json=body, headers=H)
+    assert first.status == 200
+
+    inaccessible = {int(GENERAL)}
+    lookup = backend.channel_info
+    monkeypatch.setattr(backend, "channel_info", lambda cid: None if cid in inaccessible else lookup(cid))
+    retry = await client.post("/forward", json=body, headers=H)
+    assert retry.status == 200 and await retry.json() == await first.json()
+    assert (await client.post("/forward", json=dict(body, nonce="fresh"), headers=H)).status == 404
+
+    inaccessible.add(int(EMPTY))
+    assert (await client.post("/forward", json=body, headers=H)).status == 404
 
 
 async def test_emojis(env):

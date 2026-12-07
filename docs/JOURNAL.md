@@ -11,6 +11,11 @@ meaningful batch of work; keep it short and say what is still unverified.
 - Received forwards were empty before: the content lives in `message_snapshots`. Both modes now
   show the original's text, pictures and embeds under a dim *Forwarded* line (parity-tested label).
 - `Client.forwardTargets` is a decision point: which places are offered, in what order, how many.
+- Review fixes: the relay passes the phone's nonce to Discord (`Message.forward()` by hand), a
+  repeated nonce answers before the source channel is re-checked, a forward with no answer says
+  "check the chat" instead of "not forwarded", late emoji answers after a sign-out are dropped,
+  and forwarding a forward in demo mode keeps one label. CodeRabbit's Biome check is off: it
+  can't parse QML's `.pragma library`.
 - **Unverified:** the relay's snapshot rendering uses discord.py-self 2.1's `message_snapshots`, with
   no unit test against real Discord objects; the QML has not run on an N8.
 

@@ -88,14 +88,16 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
   TLS 1.2 to Tenor/Giphy too.
 <!-- coderabbit-ai-generated:v1 -->
 
-<!-- coderabbit-ai-generated-section:v1:6dbff1d2f262f26c5cba746ba27c768311c2a36c32b48573cb4e4816696af785 -->
+<!-- coderabbit-ai-generated-section:v1:7834b53c53f8186188a0a7d75af6ccb1911e885413d1fa5511feb5275b9cdd0a -->
 
-- **Forwarding** (unverified on hardware): long press a message, choose **Forward**, and try a DM
+- **Forwarding** (unverified on hardware): long press a message, choose **Forward**, and check that the **Forward to** list opens. Try a DM
   and a server channel. Check for one Forwarded label and intact media. Interrupt the connection
   while forwarding and check that **Retry** reports or completes the same forward without a duplicate.
 - **Server emoji** (unverified on hardware): choose **Server emoji…** in the **React** dialog and
   check that React closes and the server emoji dialog opens. Repeat with a warm cache, add and remove
   a custom reaction, and check that DMs have no server emoji option.
+- **Picker transitions** (unverified on hardware): if either list flickers or never opens, try
+  opening it from a short `Timer` after the first dialog closes.
 
 <!-- /coderabbit-ai-generated:v1 -->
 - **`Text.StyledText`** for message formatting (Qt Quick 1.1). If your Qt build lacks it, change

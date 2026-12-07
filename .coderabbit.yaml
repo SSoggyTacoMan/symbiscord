@@ -6,3 +6,8 @@
 reviews:
   path_filters:
     - "!phone/3rdparty/**"
+  tools:
+    # The phone's JS is QML JavaScript: `.pragma library` on line 1 is valid there but
+    # a syntax error to Biome, so it can't lint those files. `node --test` covers them.
+    biome:
+      enabled: false

@@ -1972,11 +1972,12 @@ function forward(cid, mid, to, nonce, cb) {
             return cb(new BackendError(404, "unknown_channel"));
         return cb(null, s.msg);
     }
-    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     if (s) {
         s.waiters.push(cb);
         return;
     }
+    // A repeated nonce got its answer above, even if the source has since become unreadable.
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     var wait = bucket.take();
     if (wait) {
         var e = new BackendError(429, "rate_limited");

@@ -1,5 +1,5 @@
 from symrelay.media import shrink
-from symrelay.render import Resolvers, emojize, forwarded_html, to_html, to_text
+from symrelay.render import Resolvers, emoji_choices, emojize, forwarded_html, to_html, to_text
 
 R = Resolvers(user=lambda i: {1: "Aino"}.get(i), role=lambda i: "mods", channel=lambda i: "general")
 
@@ -95,3 +95,20 @@ def test_shrink_gif_keeps_animation_and_limits_size():
 def test_forwarded_html():
     assert forwarded_html("hi") == '<font color="#949ba4"><i>Forwarded</i></font><br>hi'
     assert forwarded_html("") == '<font color="#949ba4"><i>Forwarded</i></font>'
+
+
+def test_emoji_choices_sorts_and_filters_before_capping():
+    raw = [{"name": f"emoji_{i:03}", "id": i + 1} for i in reversed(range(501))]
+    raw.extend([
+        {"name": "A" * 32, "id": "1" * 20, "animated": True},
+        {"name": "A" * 33, "id": "1"},
+        {"name": "another", "id": "1" * 21},
+        {"name": "disabled", "id": "2", "available": False},
+    ])
+
+    choices = emoji_choices(raw)
+
+    assert choices == (
+        [{"key": "A" * 32 + ":" + "1" * 20, "label": ":" + "A" * 32 + ":", "animated": True}]
+        + [{"key": f"emoji_{i:03}:{i + 1}", "label": f":emoji_{i:03}:", "animated": False} for i in range(499)]
+    )

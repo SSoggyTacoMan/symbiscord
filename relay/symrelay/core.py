@@ -356,10 +356,18 @@ class Relay:
 
     async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
         """Discord's own forward: the message shows up in `to_channel` with a Forwarded label.
-        Counted against the send limit like any message."""
-        if self.backend.channel_info(channel_id) is None or self.backend.channel_info(to_channel) is None:
+        Counted against the send limit like any message. A repeated nonce gets the first answer
+        even if the source channel has since become unreadable."""
+        if self.backend.channel_info(to_channel) is None:
             raise BackendError(404, "unknown_channel")
-        return await self._once(nonce, lambda: self.backend.forward(channel_id, message_id, to_channel, nonce))
+
+        def check_source() -> None:
+            if self.backend.channel_info(channel_id) is None:
+                raise BackendError(404, "unknown_channel")
+
+        return await self._once(
+            nonce, lambda: self.backend.forward(channel_id, message_id, to_channel, nonce), preflight=check_source
+        )
 
     async def send_photo(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes
@@ -408,7 +416,7 @@ class Relay:
 
         return await self._once(nonce, post)
 
-    async def _once(self, nonce: str | None, post) -> dict:
+    async def _once(self, nonce: str | None, post, *, preflight=None) -> dict:
         """Run `post()` once per nonce: a retry of a send already performed (or still being
         performed) gets the same answer instead of a second message. Rate limited."""
         now = time.monotonic()
@@ -417,6 +425,8 @@ class Relay:
         if nonce and nonce in self._sends:
             return await asyncio.shield(self._sends[nonce][1])
 
+        if preflight is not None:
+            preflight()
         wait = self.bucket.take()
         if wait:
             raise RateLimited(wait)
