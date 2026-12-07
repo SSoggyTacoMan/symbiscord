@@ -20,6 +20,9 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 
 ## Next: close the remaining gaps with the official app
 
+- **Several people on one relay**, safely: invites, a session secret per phone, tokens encrypted
+  with a key only the phone holds. Plan, not built: [MULTI-USER.md](MULTI-USER.md).
+
 - **Threads and forum channels**: read and reply (today they are hidden).
 - **Files other than photos and recordings**: show any attachment with name and size; download
   to `E:\Downloads` through the relay.
@@ -37,7 +40,6 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Opus in direct mode**: a small Opus encoder/decoder in the native layer, so direct mode can
   send and play real voice messages without the relay.
 - **Light theme** for daylight, and a font-size setting.
-- **Multiple accounts** on one relay.
 - **Signed `.sis`** (open signing), so stock firmware without an InstallServer patch can install it.
 
 ## Never

@@ -115,6 +115,25 @@ entries (those need native Symbian C++ on top of the launcher; the tone + banner
 - If Discord ever ends the session (password change, "log out all devices", a ban), the relay deletes
   the token and the app asks you to sign in again.
 
+### Run your own relay (recommended)
+
+**Only sign in through a relay you run yourself.** The relay has to hold your Discord token to keep
+your account connected, so whoever runs the server, or breaks into it, can act as you: read your
+DMs, send messages, leave servers. No setting or encryption can stop that person, because the relay
+needs the working token in memory. A relay run by someone else is safe only if you'd hand them your
+password.
+
+- **Self-hosting is cheap.** A Raspberry Pi at home or a free cloud VM is plenty
+  ([relay/README.md](relay/README.md)). At home, the phone can reach it over your WLAN, and Discord
+  sees your own connection, not a data centre.
+- **A relay serves one Discord account.** The first phone to sign in sets the account, and every phone
+  with the relay key sees that account. Don't share the key.
+- **The public `.sis` works for anyone.** It has the owner's relay address built in, which only
+  matters for that one relay: using it needs the owner's key. With the same `.sis` you can type your
+  own relay's address and key in **Connection settings**, or pick **Direct** mode. You can also build
+  a `.sis` with your address in `phone/qml/js/config.js`.
+- **No server at all:** on Reborn CFW, **Direct** mode talks to Discord from the phone (see below).
+
 **Direct mode changes two things:**
 
 <!-- coderabbit-ai-generated:v1 -->
