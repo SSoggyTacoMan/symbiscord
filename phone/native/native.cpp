@@ -18,6 +18,8 @@
 #ifdef Q_OS_SYMBIAN
 #include <e32base.h>
 #include <random.h>
+#include <akndiscreetpopup.h>   // avkon: system pop-ups (Symbian^3 and later)
+#include <aknsconstants.h>      // KAknsIIDNone
 #endif
 
 // Shared with the network threads (image provider): guarded by g_lock.
@@ -655,4 +657,39 @@ void Native::downloadFinished()
         return;
     }
     emit downloadDone(id, file);
+}
+
+// ---------------------------------------------------------------- system pop-up
+
+// Remote text (names, message snippets): one line, short, no control characters.
+static QString popupLine(const QString &s, int max)
+{
+    QString out = s.simplified();
+    for (int i = 0; i < out.size(); ++i) {
+        if (out.at(i).category() == QChar::Other_Control || out.at(i).category() == QChar::Other_Format)
+            out[i] = QLatin1Char(' ');
+    }
+    if (out.size() > max)
+        out = out.left(max - 1) + QChar(0x2026);
+    return out;
+}
+
+void Native::systemNotify(const QString &title, const QString &text)
+{
+#ifdef Q_OS_SYMBIAN
+    const QString t = popupLine(title, 40);
+    const QString b = popupLine(text, 100);
+    TPtrC tDes(reinterpret_cast<const TUint16 *>(t.utf16()), t.length());
+    TPtrC bDes(reinterpret_cast<const TUint16 *>(b.utf16()), b.length());
+    // A *global* popup is drawn by the system, so it shows while Symbiscord is in the
+    // background. Our app UID (TARGET.UID3 in symbiscord.pro) asks the system to bring
+    // the app forward when the popup is tapped; a Qt app has no Avkon views, so
+    // whether that works is a hardware-checklist item.
+    const TUid app = TUid::Uid(0xE0D15C0D);
+    TRAP_IGNORE(CAknDiscreetPopup::ShowGlobalPopupL(tDes, bDes, KAknsIIDNone, KNullDesC,
+                                                    0, 0, 0, 0, NULL, app, KNullUid));
+#else
+    Q_UNUSED(title);
+    Q_UNUSED(text);
+#endif
 }

@@ -31,11 +31,14 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
 - **Profiles**: tap an avatar for name, status, roles and "Message" for a DM.
 - **Search** within a channel (relay-side, using Discord's search endpoint, rate-limited).
 - **Friend requests and new DMs** started from the phone.
-- **Notification settings** per server and channel (mute, mentions only), synced with Discord.
+- **Notification settings synced with Discord**: read your Discord mutes (so what you muted in the
+  official app stays quiet here) and change them from the phone. Phone-only mute landed 2026-12-07.
 
 ## Later: polish and platform
 
-- **Belle notification-shade entries** for mentions (native Symbian C++ on top of the launcher).
+- **Belle notification-shade entries and a status-bar icon** for unread mentions (a Symbian
+  universal-indicator plug-in). The background pop-up (2026-12-07) is the first step.
+- **Open the pinged conversation** when the background pop-up is tapped, not just the app.
 - **Background mode**: keep the long-poll alive with the app in the background, with a battery budget.
 - **Opus in direct mode**: a small Opus encoder/decoder in the native layer, so direct mode can
   send and play real voice messages without the relay.
@@ -59,4 +62,7 @@ The code is ahead of the hardware. Nothing under `phone/` has run on an N8 yet.
   start with what you typed, then names that contain it; most recent speaker first within each).
 - `ChatPage.rankChannels(channels, query, max)`: how `#` suggestions are ordered (default: names
   that start with what you typed, then names that contain it; sidebar order within each).
+- `mute.js pingAllowed(channelMuted, guildMuted, isDm)`: whether an @you in a muted server still
+  makes a sound (default: no, muted means silent; Discord's own default lets it through, but on
+  the phone server pings are only ever @you, so that would make muting a server do nothing).
 - Whether photo and voice uploads stay on by default, given the account-flagging risk the README describes.

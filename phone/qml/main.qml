@@ -24,6 +24,7 @@ PageStackWindow {
     // Optional QtMobility pieces, loaded so a missing module can't stop the app.
     Loader { id: haptics; source: "Haptics.qml" }
     Loader { id: sound; source: "Sound.qml" }
+    Loader { id: profile; source: "Profile.qml" }
 
     InfoBanner { id: banner }
 
@@ -76,13 +77,20 @@ PageStackWindow {
             tap();                                   // already reading it: a subtle nudge
             return;
         }
-        if (sound.status === Loader.Ready) sound.item.ping();
+        // The tone follows the phone's profile (none on Silent), like Messaging does.
+        var toneOk = profile.status !== Loader.Ready || profile.item.toneAllowed();
+        if (toneOk && sound.status === Loader.Ready) sound.item.ping();
         buzz();
         channelName = String(channelName || "");
         var where = "";
         if (channelName.charAt(0) === "#") where = " in " + channelName;
         else if (channelName !== "" && channelName !== author) where = " in " + channelName;
-        toast(author + where + ": " + text);
+        if (Qt.application.active) {
+            toast(author + where + ": " + text);
+        } else {
+            // In the background the in-app banner can't be seen: ask the system instead.
+            native.systemNotify(author + where, text);
+        }
     }
 
     function muteMenuFor(id) {

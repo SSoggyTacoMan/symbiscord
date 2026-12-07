@@ -17,6 +17,7 @@
         <file>qml/Skeleton.qml</file>
         <file>qml/Haptics.qml</file>
         <file>qml/Sound.qml</file>
+        <file>qml/Profile.qml</file>
         <file>qml/VoicePlayer.qml</file>
         <file>qml/DirectBackend.qml</file>
         <file>qml/js/theme.js</file>

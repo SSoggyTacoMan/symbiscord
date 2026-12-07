@@ -4,6 +4,22 @@ What got built, when, and what was learned on the way. Newest first. Add an entr
 meaningful batch of work; keep it short and say what is still unverified.
 
 
+## 2026-12-07 — Mute, and pings that behave more like Messaging
+
+- **Mute** a DM, channel or whole server from the phone: long-press its row, or Options → Mute
+  in the chat or server. Muted means no tone, buzz or pop-up, no unread dot, and a dimmed name;
+  mentions still count. Kept in the phone's settings only (`js/mute.js`, 7 Node tests), cleared on
+  sign-out. No protocol change, so relay and direct mode behave the same. Discord sync is next on
+  the roadmap. Decision point left: `mute.js pingAllowed`.
+- **Tone follows the phone profile** (`Profile.qml`, QtMobility systeminfo): none on Silent, still
+  a buzz. Behind a `Loader`, so a missing module just means the tone always plays.
+- **Background pop-up**: with the app in the background, a mention shows as a Belle discreet popup
+  over the home screen (`Native::systemNotify`, `CAknDiscreetPopup::ShowGlobalPopupL`). In the
+  foreground it's still the in-app banner.
+- **Unverified:** all of it on hardware, and the Avkon call only compiles in CI. Whether tapping the
+  pop-up brings the app forward is the least certain part. A server row's unread dot still counts
+  its muted channels.
+
 ## 2026-12-07 — Relay media hardening
 
 - First security pass over the relay. Already in place: a required 16+ character key compared in

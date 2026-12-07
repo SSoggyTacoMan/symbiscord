@@ -76,7 +76,12 @@ Both modes have the same features; you pick one in Connection settings.
 - Read state syncs with Discord both ways: read on the N8 and your other devices clear it, and the other way round.
 - Live updates over one long-poll connection: new messages, edits, deletes, typing indicator in the header.
 - Unread dots + mention counts per server and channel. Mentions are highlighted in the chat, and a
-  tone + vibration + banner fires when you're not looking at that channel.
+  tone + vibration + banner fires when you're not looking at that channel. The tone follows the
+  phone's profile (none on Silent). With the app in the background, a system pop-up shows the
+  mention over the home screen or whatever app is open.
+- **Mute** a DM, channel or whole server: long-press it in a list, or Options → Mute. A muted
+  conversation makes no sound, buzz or pop-up and loses its unread dot; mentions still count. Mutes
+  are kept on this phone only: they don't sync with your Discord mute settings (yet).
 - Optimistic send: your message appears instantly as *Sending…*, then becomes the real one.
   Offline? It waits in an outbox and goes out on reconnect. Rate-limited? Inline hint, auto-retry.
   Rejected? Tap to retry, or Discard from the long-press menu. Retries can't double-post (nonces).
@@ -92,7 +97,8 @@ Both modes have the same features; you pick one in Connection settings.
 - Avatars, server icons and image thumbnails, shrunk to exact display size by the relay.
 
 Not in v1: files other than photos and recordings, threads/forums, voice *calls* (never), Belle notification-shade
-entries (those need native Symbian C++ on top of the launcher; the tone + banner covers it for now).
+entries and a status-bar icon (those need a Symbian indicator plug-in; the tone + system pop-up cover it for now),
+Discord-synced mute settings.
 
 ## Ban risk and Terms of Service: read this
 
@@ -190,7 +196,7 @@ password.
 | M0 pipe | Done: relay `/health`, PyS60 pipe test (its JSON decoder is tested against live relay output) |
 | M1 read + live | Done: relay is tested end to end (85 tests, incl. QR sign-in against a fake gateway, token sign-in, GIFs, voice via ffmpeg); QML written, untested on hardware |
 | M2 send | Done: rate limit with 429, nonces, failure states |
-| M3 comfort | Done: unread, mention tone, avatars/media, polish |
+| M3 comfort | Done: unread, mention tone, avatars/media, polish. Phone-only mute (7 Node tests), profile-aware tone and background pop-ups written, untested on hardware |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
 | Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 74 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
 
