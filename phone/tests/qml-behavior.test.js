@@ -298,7 +298,7 @@ test("mention alerts follow the profile and app visibility, with a fallback when
     assert.deepEqual(calls, ["tap"]);
 });
 
-test("a tapped pop-up comes forward on that chat over Home, but never over sign-in or setup", () => {
+test("a tapped pop-up comes forward on that chat over Home, but never over sign-in, setup or for an unknown channel", () => {
     const calls = [];
     const stack = [{ objectName: "home" }, { objectName: "channels" }, { objectName: "chat" }];
     const pageStack = {
@@ -306,9 +306,10 @@ test("a tapped pop-up comes forward on that chat over Home, but never over sign-
         get depth() { return stack.length; },
         pop: () => stack.pop(),
     };
-    const client = { signedIn: true, currentChannel: "10" };
+    const known = new Set(["10", "20", "30"]);
+    const client = { signedIn: true, currentChannel: "10", hasChannel: (cid) => known.has(cid) };
     const ctx = methods("main.qml", "openFromPopup", {
-        pageStack, client,
+        pageStack, client, toast: (message) => calls.push(["banner", message]),
         native: { bringToForeground: () => calls.push("front") },
         openChat: (cid) => { calls.push(["open", cid]); stack.push({ objectName: "chat" }); client.currentChannel = cid; },
     });
@@ -320,6 +321,11 @@ test("a tapped pop-up comes forward on that chat over Home, but never over sign-
     ctx.openFromPopup("20");                       // another chat: Home underneath, chat on top
     assert.deepEqual(calls.splice(0), ["front", ["open", "20"]]);
     assert.deepEqual(stack.map((p) => p.objectName), ["home", "chat"]);
+
+    stack.push({ objectName: "pins" });            // unknown channel: pages stay as they are
+    ctx.openFromPopup("99");
+    assert.deepEqual(calls.splice(0), ["front", ["banner", "That conversation isn't available."]]);
+    assert.deepEqual(stack.map((p) => p.objectName), ["home", "chat", "pins"]);
 
     stack.splice(0, stack.length, { objectName: "login" });
     ctx.openFromPopup("30");

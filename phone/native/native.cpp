@@ -684,6 +684,8 @@ static QString popupLine(const QString &s, int max)
     return out;
 }
 
+static const int POPUP_CMD_BASE = 0x5C0D0000;
+
 #ifdef Q_OS_SYMBIAN
 // The system calls ProcessCommandL(commandId) when the user taps a pop-up we showed.
 // It runs inside an Avkon active object: hand it to Qt's event loop and return, so
@@ -702,7 +704,12 @@ class PopupObserver {};
 
 void Native::popupTapped(int commandId)
 {
-    const QString tag = m_popupTags.value(commandId);
+    // Only ids we handed out. Avkon reserves its own command ids (such as the
+    // close command, EAknDiscreetPopupCmdClose); those, and stale ids, must not
+    // bring the app forward.
+    if (!m_popupTags.contains(commandId))
+        return;
+    const QString tag = m_popupTags.take(commandId);  // one tap per pop-up
     // Queued: we're called from inside Symbian's active scheduler.
     QMetaObject::invokeMethod(this, "notificationTapped", Qt::QueuedConnection, Q_ARG(QString, tag));
 }
@@ -716,11 +723,13 @@ void Native::systemNotify(const QString &title, const QString &text, const QStri
     TPtrC bDes(reinterpret_cast<const TUint16 *>(b.utf16()), b.length());
     if (!m_popupObserver)
         m_popupObserver = new PopupObserver(this);  // never deleted: a pop-up still on screen holds it
-    // Command ids start at 1: 0 means "no command". Keep only the last few tags, so a
-    // long day of pings doesn't grow the table.
-    const int cmd = ++m_nextPopup;
+    // Our command ids live in their own range, far from 0 ("no command") and from
+    // Avkon's reserved ids. Keep only the last few tags, so a long day of pings
+    // doesn't grow the table.
+    const int n = m_nextPopup++;
+    const int cmd = POPUP_CMD_BASE + (n & 0xFFFF);
+    m_popupTags.remove(POPUP_CMD_BASE + ((n - 8) & 0xFFFF));
     m_popupTags.insert(cmd, tag.left(32));
-    m_popupTags.remove(cmd - 8);
     // A *global* popup is drawn by the system, so it shows while Symbiscord is in the
     // background. Tapping it calls our observer, which brings the app forward on that
     // conversation (QML: app.openFromPopup). The app UID (TARGET.UID3 in

@@ -118,6 +118,11 @@ PageStackWindow {
         // Not while signing in or setting up: those pages own the whole screen.
         if (page.objectName === "login" || page.objectName === "setup") return;
         if (page.objectName === "chat" && client.currentChannel === cid) return;
+        // Unknown channel (deleted, access lost, not loaded): leave the pages as they are.
+        if (!client.hasChannel(cid)) {
+            toast("That conversation isn't available.");
+            return;
+        }
         // Like opening it from Mentions: Home underneath, the chat on top, so Back
         // walks up the way it always does.
         while (pageStack.depth > 1) pageStack.pop(undefined, true);

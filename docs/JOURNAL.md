@@ -13,8 +13,13 @@ meaningful batch of work; keep it short and say what is still unverified.
 - **Back on Home hides instead of quitting** (`Native::sendToBackground`), like Messaging: the
   long-poll keeps running, so pings keep popping up. Options → Exit still quits. Decision point:
   `main.qml backAtHome()` (default `"hide"`). New libs: `apgrfx`, `ws32`.
-- No protocol change, so relay and direct mode behave the same. No new tests: it is all Avkon
-  and QML. **Unverified:** compiles only in CI; on hardware, whether the global pop-up really
+- No protocol change, so relay and direct mode behave the same. Two QML behavior tests
+  (`phone/tests/qml-behavior.test.js`): where a tapped pop-up lands (and that an unknown channel
+  leaves the pages alone), and Back hiding or quitting. They check the QML logic only; the native
+  side (`PopupObserver`, `TApaTask`) has no test.
+- Only command ids Symbiscord handed out count as a tap, so Avkon's own close command can't
+  bring the app forward.
+- **Unverified:** the CI build compiled it; on hardware, whether the global pop-up really
   calls the observer, and the battery cost of staying connected.
 
 ## 2026-12-07 — Mute, and pings that behave more like Messaging

@@ -1229,6 +1229,9 @@ Item {
         scheduleRead();     // opening a channel clears its unread state without a scroll
     }
 
+    // Known from /bootstrap (a ping can name a channel that is gone or not loaded yet).
+    function hasChannel(cid) { return !!S.channels[cid]; }
+
     function openChannel(cid, force) {
         playingGif = "";
         if (playingVoice !== "") stopVoice();
