@@ -20,6 +20,21 @@ meaningful batch of work; keep it short and say what is still unverified.
   pop-up brings the app forward is the least certain part. A server row's unread dot still counts
   its muted channels.
 
+## 2026-12-07 — Wear OS-style home and one-tap reactions
+
+- The DMs tab became **Chats**: every DM plus the server channels that pinged you or that you opened
+  in the last week (at most 6). Kept to four tabs on purpose: the N8's screen is small.
+  The order is a phone-side guess: Discord's DM order, moved by messages that arrive while the app
+  runs (`Client.rankChats`, a decision point). Server channels have no "last message" time in the
+  protocol, so they rank by when you opened them.
+- **Reaction bar** at the top of the long-press menu: five emoji, your most used first
+  (`ChatPage.rankEmoji`, a decision point), counted per account in settings.
+- The phone has no emoji font, so 123 Twemoji pictures (jdecked/twemoji 17.0.3, CC-BY 4.0) are
+  bundled at 32 px on black, 64 colours, 100 KB in all (`phone/tools/gen_emoji_pics.py`). Other emoji
+  come from the same release through `/media`; the relay and `imageprovider.cpp` allow exactly that
+  path, nothing else on jsDelivr. Server emoji use Discord's CDN, animated ones as a still.
+- **Unverified on the N8:** a custom item inside Belle's `ContextMenu`, and the Chats list's live moves.
+
 ## 2026-12-07 — Relay media hardening
 
 - First security pass over the relay. Already in place: a required 16+ character key compared in

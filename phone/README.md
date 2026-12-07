@@ -98,6 +98,13 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
   WLAN address from `QNetworkInterface`. If the address shows empty, the WLAN connection isn't up yet.
 - **GIFs**: `AnimatedImage` needs Qt's GIF image plugin (part of Belle's Qt) and, in direct mode,
   TLS 1.2 to Tenor/Giphy too.
+- **Reaction bar** (unverified): a plain `MenuItem` at the top of the long-press `ContextMenu`
+  holds a `Row` of five cells, each with its own `MouseArea`. If Belle's menu lays it out oddly
+  (cut off, or a tap closes the menu without reacting), the bar is the first child of `msgMenu`.
+  Check that bundled pictures (`qml/emoji/`, from the `.qrc`) and a fetched one (react with 🦑
+  through More reactions → it then shows in the bar) both draw.
+- **Chats tab** (unverified): new messages move rows with `ListModel.move`; check the list
+  doesn't jump while you scroll it.
 - **Server emoji and Forward** (unverified): both open a second `SelectionDialog` from the first
   dialog's accept handler (React… → Server emoji…, and the Forward to list from the long-press
   menu). If the second list flickers or never opens, open it from a short `Timer` instead. Check

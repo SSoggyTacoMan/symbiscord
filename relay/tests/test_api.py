@@ -610,6 +610,22 @@ async def test_gif_proxy_only_known_hosts(env):
     assert not allowed_media_url("https://tenor.com.evil.net/x.png")
 
 
+def test_media_allows_only_the_pinned_twemoji_pictures():
+    from symrelay.media import allowed_media_url
+    base = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/72x72/"
+    assert allowed_media_url(base + "1f44d.png")
+    assert allowed_media_url(base + "1f468-200d-1f4bb.png")       # a ZWJ sequence
+    for u in (base + "1f44d.png\n",                                  # `$` would let this in
+              base + "1f44d.png?x=1",
+              base + "../../x.png",
+              base + "1F44D.png",
+              "http://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/72x72/1f44d.png",
+              "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.2/assets/72x72/1f44d.png",
+              "https://cdn.jsdelivr.net/gh/someone/else@1/assets/72x72/1f44d.png",
+              "https://cdn.jsdelivr.net.evil.net/gh/jdecked/twemoji@17.0.3/assets/72x72/1f44d.png"):
+        assert not allowed_media_url(u), u
+
+
 async def test_gif_search_for_the_picker(env):
     client, *_ = env
     body = await (await client.get("/gifs", params={"q": "  happy   cat "}, headers=H)).json()

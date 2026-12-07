@@ -4,6 +4,7 @@ import QtQuick 1.1
 import "js/util.js" as U
 import "js/state.js" as S
 import "js/mute.js" as Mute
+import "js/emojibar.js" as EB
 import "js/pending.js" as Pending
 import "js/config.js" as C
 
@@ -1545,7 +1546,25 @@ Item {
     function react(cid, mid, key, on) {
         messageAction("/react", { channel: cid, message: mid, emoji: key, on: on }, function (ok, why) {
             if (!ok) client.notice("Couldn't react: " + why + ".");
+            else if (on) noteEmoji(key, S.channels[cid] ? S.channels[cid].guild : "");
         });
+    }
+
+    // The emoji you react with, counted per account so the reaction bar can offer your
+    // favourites (ChatPage.rankEmoji). Kept in settings; at most 40 entries.
+    function emojiUses() {
+        if (S.emojiUse === null || S.emojiUseFor !== meId) {
+            var uses = {};
+            try { if (meId !== "") uses = JSON.parse(setting("emojiUse." + meId, "{}")); } catch (e) { uses = {}; }
+            S.emojiUse = uses && typeof uses === "object" ? uses : {};
+            S.emojiUseFor = meId;
+        }
+        return S.emojiUse;
+    }
+    function noteEmoji(key, gid) {
+        if (meId === "" || !key) return;
+        EB.noteUse(emojiUses(), String(key), gid, new Date().getTime(), 40);
+        setSetting("emojiUse." + meId, JSON.stringify(S.emojiUse));
     }
 
     // Discord's own forward. One tap, one forward: a nonce keeps a resent request from
