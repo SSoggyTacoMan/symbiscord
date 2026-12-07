@@ -3,6 +3,20 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+
+## 2026-12-07 — Relay media hardening
+
+- First security pass over the relay. Already in place: a required 16+ character key compared in
+  constant time, state changes only with the header key, media proxies limited to fixed hosts with
+  no redirects and an 8 MB cap, no request log, 64 KB bodies, send limits.
+- ffmpeg now reads only real audio containers from the temp file (`-format_whitelist`,
+  `-protocol_whitelist file`). A crafted "audio" attachment (an HLS playlist or concat list) could
+  otherwise make older ffmpeg builds open other files or URLs. Recent ffmpeg already refuses both,
+  so a test checks the flags are always passed.
+- Thumbnails refuse pictures over 30 megapixels before decoding (an 8 MB file can claim far more).
+- **Open:** does nginx log `?key=` (used for images)? The server was unreachable from the Mac at
+  the time (SSH and 9443 timed out, 443 answered), so it's unchecked.
+
 ## 2026-12-07 — Automatic relay deploys
 
 - New workflow *Deploy relay*: on pushes to `main` touching `relay/` (or by hand) it runs the relay
