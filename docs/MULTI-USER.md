@@ -40,7 +40,9 @@ recommendation: nothing here can protect you from the person who runs the server
 6. **Forget idle accounts.** No phone for 30 days (configurable): the relay deletes that user's
    folder. It can't revoke the token at Discord then, because only the phone's secret can decrypt
    it, so the token stays valid until you sign out elsewhere or change your Discord password. The
-   app says so. **Sign-out** from the phone revokes the token at Discord, then deletes the folder.
+   app says so. **Sign-out** from any phone ends the whole account, not just that phone: it revokes
+   the token at Discord, ends every session of that user and deletes the folder. That is what
+   makes a leaked session secret stoppable (table above).
 7. **Limits per user**, not per relay: sends, uploads, forwards, long-polls and failed secrets (with
    a backoff per IP and per account).
 8. **Audit log for the owner** with sign-in, sign-out, invite used and account forgotten: user id
@@ -52,7 +54,7 @@ recommendation: nothing here can protect you from the person who runs the server
   takes `X-Session` instead of `X-Relay-Key`. QML `Image` can't send headers, so `/bootstrap` also
   returns a **media key**: a separate random value that only opens that user's GET media routes
   (`/media`, `/avatar`, `/gif`, `/voice`), sent as `?m=`. It changes at every bootstrap and isn't the
-  session secret, and nginx must not log query strings. `POST /logout` ends only that session. Documented in
+  session secret, and nginx must not log query strings. `POST /logout` ends every session of that user (sign-out, design step 6). Documented in
   `docs/PROTOCOL.md`, with direct mode unchanged (it has one user, on the phone).
 - **Relay:** `Relay` becomes per user, and a new `Accounts` object maps sessions to users and starts
   and stops their bridges. The single-account mode stays as the default (`RELAY_USERS=1`) for people

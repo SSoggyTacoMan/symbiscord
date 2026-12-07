@@ -35,6 +35,13 @@ meaningful batch of work; keep it short and say what is still unverified.
   path, nothing else on jsDelivr. Server emoji use Discord's CDN, animated ones as a still.
 - **Unverified on the N8:** a custom item inside Belle's `ContextMenu`, and the Chats list's live moves.
 
+## 2026-12-07 — Plan: several people on one relay
+
+- [MULTI-USER.md](MULTI-USER.md): invites, a session secret per phone, the Discord token
+  encrypted with a key only the phone holds, a folder per user, idle accounts forgotten. A plan,
+  **not built**: no code, protocol or test changed. The README now recommends self-hosting.
+- **Unverified:** all of it. Open questions for the owner are at the end of the plan.
+
 ## 2026-12-07 — Relay media hardening
 
 - First security pass over the relay. Already in place: a required 16+ character key compared in
