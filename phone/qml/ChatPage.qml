@@ -267,12 +267,36 @@ Page {
         onAccepted: {
             if (selectedIndex < 0 || selectedIndex >= forwardModel.count) return;
             var to = forwardModel.get(selectedIndex);
-            var name = to.name;
             page.app.tap();
-            page.client.forward(cid, mid, to.cid, function (ok) {
-                if (ok) page.app.toast("Forwarded to " + name + ".");
-            });
+            page.sendForward(page.client.newForward(cid, mid, to.cid), to.name);
         }
+    }
+
+    function sendForward(op, name) {
+        page.client.forward(op, function (ok, unknown) {
+            if (ok) page.app.toast("Forwarded to " + name + ".");
+            if (unknown) {
+                forwardRetryDialog.operation = op;
+                forwardRetryDialog.destination = name;
+                forwardRetryDialog.open();
+            }
+        });
+    }
+
+    QueryDialog {
+        id: forwardRetryDialog
+        property variant operation: null
+        property string destination: ""
+        titleText: "Forward outcome unknown"
+        message: "No confirmation arrived. Discord may already have the message."
+        acceptButtonText: "Retry"
+        rejectButtonText: "Cancel"
+        onAccepted: {
+            var op = operation;
+            operation = null;
+            if (op) page.sendForward(op, destination);
+        }
+        onRejected: operation = null
     }
 
     // ---- quick replies (Discord's Wear OS app): one tap sends a canned answer, as a

@@ -86,6 +86,18 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
   WLAN address from `QNetworkInterface`. If the address shows empty, the WLAN connection isn't up yet.
 - **GIFs**: `AnimatedImage` needs Qt's GIF image plugin (part of Belle's Qt) and, in direct mode,
   TLS 1.2 to Tenor/Giphy too.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6dbff1d2f262f26c5cba746ba27c768311c2a36c32b48573cb4e4816696af785 -->
+
+- **Forwarding** (unverified on hardware): long press a message, choose **Forward**, and try a DM
+  and a server channel. Check for one Forwarded label and intact media. Interrupt the connection
+  while forwarding and check that **Retry** reports or completes the same forward without a duplicate.
+- **Server emoji** (unverified on hardware): choose **Server emoji…** in the **React** dialog and
+  check that React closes and the server emoji dialog opens. Repeat with a warm cache, add and remove
+  a custom reaction, and check that DMs have no server emoji option.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - **`Text.StyledText`** for message formatting (Qt Quick 1.1). If your Qt build lacks it, change
   `textFormat` in `MessageDelegate.qml` to `Text.RichText` (slower) or `Text.PlainText` with `body`.
 

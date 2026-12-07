@@ -1110,13 +1110,15 @@ var SYSTEM_TEXT = {
     46: "A poll has closed."
 };
 
-function resolvers(gid, msg) {
+function resolvers(gid, msg, snapshot) {
     var names = {};
     var ms = (msg && msg.mentions) || [];
     for (var i = 0; i < ms.length; i++) {
         var u = ms[i];
-        rememberUser(u);
-        if (u.member) rememberMember(gid, u.id, u.member);
+        if (!snapshot) {
+            rememberUser(u);
+            if (u.member) rememberMember(gid, u.id, u.member);
+        }
         names[u.id] = (u.member && u.member.nick) || nameIn(gid, u) || displayName(u);
     }
     return {
@@ -1196,15 +1198,14 @@ function renderMsg(m) {
     var author = m.author || { id: "0", username: "unknown" };
     rememberUser(author);
     if (m.member) rememberMember(gid, author.id, m.member);
-    var r = resolvers(gid, m);
-    var raw = m.content || "";
     var type = m.type || 0;
     // A forward carries the original in a snapshot; show that, under a "Forwarded" label.
     var snaps = m.message_snapshots;
     var fwd = m.message_reference && m.message_reference.type === 1 && snaps instanceof Array &&
               snaps.length && snaps[0] && snaps[0].message ? snaps[0].message : null;
-    if (fwd) raw = fwd.content || "";
     var src = fwd || m;
+    var raw = src.content || "";
+    var r = resolvers(gid, src, !!fwd);
     var name = (m.member && m.member.nick) || nameIn(gid, author) || "unknown";
 
     var sysText = null;
@@ -1962,12 +1963,17 @@ function react(cid, mid, emoji, on, cb) {
 // Discord's own forward (Message.forward): a message whose reference has type 1. Counted
 // against the send limit, and a nonce de-duplicates retries like send().
 function forward(cid, mid, to, nonce, cb) {
-    if (!channelInfo(cid) || !channelInfo(to)) return cb(new BackendError(404, "unknown_channel"));
+    if (!channelInfo(to)) return cb(new BackendError(404, "unknown_channel"));
     var t = now(), k;
     for (k in sends) if (own(sends, k) && t - sends[k].t > NONCE_TTL) delete sends[k];
-    if (nonce && own(sends, nonce)) {
-        var s = sends[nonce];
-        if (s.done) return cb(null, s.msg);
+    var s = nonce && own(sends, nonce) ? sends[nonce] : null;
+    if (s && s.done) {
+        if (s.msg.channel !== to && !channelInfo(s.msg.channel))
+            return cb(new BackendError(404, "unknown_channel"));
+        return cb(null, s.msg);
+    }
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
+    if (s) {
         s.waiters.push(cb);
         return;
     }

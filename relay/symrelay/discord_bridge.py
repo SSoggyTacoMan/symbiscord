@@ -10,6 +10,7 @@ DMs and group DMs appear to the phone as one pseudo-server, DM_GUILD ("0").
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 
@@ -505,10 +506,20 @@ class Bridge:
             return []
         return [{"name": e.name, "id": e.id, "animated": e.animated, "available": e.available} for e in g.emojis]
 
-    async def forward(self, channel_id: int, message_id: int, to_channel: int) -> dict:
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
+        from discord.http import Route
+
         src, dst = self._channel(channel_id), self._channel(to_channel)
+        reference = src.get_partial_message(message_id).to_reference(type=discord.MessageReferenceType.forward)
+        payload = {"message_reference": reference.to_dict()}
+        if nonce:
+            # The relay accepts longer nonces than Discord's 25-character limit.
+            upstream_nonce = nonce if len(nonce) <= 25 else hashlib.sha256(nonce.encode()).hexdigest()[:25]
+            payload.update(nonce=upstream_nonce, enforce_nonce=True)
         try:
-            m = await src.get_partial_message(message_id).forward(dst)
+            data = await self.client.http.request(Route("POST", "/channels/{channel_id}/messages", channel_id=dst.id),
+                                                  json=payload)
+            m = discord.Message(state=self.client._connection, channel=dst, data=data)
         except discord.NotFound:
             raise BackendError(404, "unknown_message")
         except discord.Forbidden:

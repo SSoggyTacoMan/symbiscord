@@ -90,6 +90,7 @@ Item {
     property bool mentionsMore: false
     property string mentionsNext: ""     // where "Older mentions" continues from
     property bool mentionsLoaded: false
+    property int emojisGen: 0
     property int mentionsGen: 0
     property string pinsChannel: ""
     property bool pinsLoading: false
@@ -291,7 +292,7 @@ Item {
         S.unread = {};
         S.cache = {};
         S.cacheOrder = [];
-        S.emojis = {};
+        resetEmojis();
         S.typing = {};
         S.outbox = [];
         S.drafts = {};
@@ -561,7 +562,7 @@ Item {
             S.order = {};
             S.unread = {};
             S.cache = {};
-            S.emojis = {};
+            resetEmojis();
             S.cacheOrder = [];
             S.typing = {};
             S.drafts = {};
@@ -1376,7 +1377,7 @@ Item {
         }
     }
 
-    // ---- your own messages and reactions. done(ok, why) runs only if nothing changed
+    // ---- message actions. done(ok, result, status) runs only if nothing changed
     // connection meanwhile; Discord's echo (an edit/del event) updates every view.
     function messageAction(path, body, done) {
         var conn = connectionId;
@@ -1386,7 +1387,7 @@ Item {
             var why = status === 0 ? (direct ? "Can't reach Discord" : "Can't reach the relay")
                     : status === 429 ? "Too fast: wait a moment"
                     : d && d.detail ? d.detail : (d && d.error ? d.error : "error " + status);
-            done(false, why);
+            done(false, why, status);
         }, 20000);
     }
 
@@ -1398,10 +1399,21 @@ Item {
 
     // Discord's own forward. One tap, one forward: a nonce keeps a resent request from
     // posting twice, and the relay counts it against the send limit.
-    function forward(cid, mid, to, done) {
-        messageAction("/forward", { channel: cid, message: mid, to: to, nonce: U.nonce() }, function (ok, d) {
-            if (!ok) client.notice("Not forwarded: " + d + ".");
-            if (done) done(ok);
+    function newForward(cid, mid, to) {
+        return { channel: cid, message: mid, to: to, nonce: U.nonce(),
+                 connection: connectionId, account: outboxGen };
+    }
+
+    function forward(op, done) {
+        // The outbox generation also changes when bootstrap clears a signed-out account.
+        if (op.connection !== connectionId || op.account !== outboxGen || !signedIn) return;
+        var body = { channel: op.channel, message: op.message, to: op.to, nonce: op.nonce };
+        messageAction("/forward", body, function (ok, d, status) {
+            if (op.account !== client.outboxGen) return;
+            // A lost reply or gateway error can happen after Discord accepted the message.
+            var unknown = status === 0 || status === 500 || status === 502 || status === 504;
+            if (!ok && !unknown) client.notice("Not forwarded: " + d + ".");
+            done(ok, unknown);
         });
     }
 
@@ -1520,15 +1532,20 @@ Item {
         }, 20000);
     }
 
+    function resetEmojis() {
+        emojisGen++;
+        S.emojis = {};
+    }
+
     // React picker: the server's own emoji, fetched once per server per session.
     // done(list) gets [] in DMs and null if the fetch failed.
     function loadEmojis(cid, done) {
         var ch = S.channels[cid];
         var gid = ch ? ch.guild : "";
         if (gid !== "" && S.emojis[gid]) { done(S.emojis[gid]); return; }
-        var conn = connectionId;
+        var conn = connectionId, gen = emojisGen;
         request("GET", "/emojis?channel=" + cid, null, function (status, d) {
-            if (conn !== client.connectionId) return;
+            if (conn !== client.connectionId || gen !== client.emojisGen) return;
             if (status !== 200 || !d || !d.emojis) { done(null); return; }
             if (gid !== "") S.emojis[gid] = d.emojis;
             done(d.emojis);

@@ -1379,7 +1379,8 @@ test("forward: Discord's message reference type 1, nonce de-duplication, refusal
             if (r.body.message_reference.message_id === "999") return [404, { code: 10008, message: "Unknown Message" }];
             return [200, msg(snow(Date.UTC(2026, 11, 3, 12), 200 + n), m[1], ME, "", {
                 nonce: r.body.nonce, message_reference: Object.assign({}, r.body.message_reference),
-                message_snapshots: [{ message: { content: "hello **there**", attachments: [], embeds: [] } }] })];
+                message_snapshots: [{ message: { content: "hello **there** <@999123>",
+                    mentions: [{ id: "999123", username: "snapshot-user" }], attachments: [], embeds: [] } }] })];
         }
     }] });
     const src = snow(Date.UTC(2026, 11, 3, 11), 1);
@@ -1392,15 +1393,20 @@ test("forward: Discord's message reference type 1, nonce de-duplication, refusal
     assert.equal(sent[0].body.content, "");
     assert.equal(sent[0].body.enforce_nonce, true);
     const m = r.data.message;
-    assert.equal(m.text, "hello **there**");
-    assert.equal(m.html, '<font color="#949ba4"><i>Forwarded</i></font><br>hello <b>there</b>');
+    assert.equal(m.text, "hello **there** @snapshot-user");
+    assert.equal(m.author.id, ME);
+    assert.equal(m.html, '<font color="#949ba4"><i>Forwarded</i></font><br>hello <b>there</b> <font color="#c9cdfb"><b>@snapshot-user</b></font>');
     assert.equal(m.raw, undefined, "a forward can't be edited");
     assert.equal(m.reply, null);
+    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: "999", to: DM }).status, 404);
+    d.dispatch("CHANNEL_DELETE", { id: GENERAL, guild_id: GUILD });
     const again = d.run("POST", "/forward", { channel: GENERAL, message: src, to: DM, nonce: "f1" });
     assert.equal(again.data.message.id, m.id);
-    assert.equal(n, 1);
-    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: "999", to: DM }).status, 404);
-    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src, to: SECRET }).status, 404);
+    assert.equal(n, 2, "cached retry must not post again");
+    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src, to: DM, nonce: "f2" }).status, 404);
+    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src, to: SECRET, nonce: "f1" }).status, 404);
+    d.dispatch("CHANNEL_DELETE", { id: DM });
+    assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src, to: DM, nonce: "f1" }).status, 404);
     assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src }).status, 400);
 });
 

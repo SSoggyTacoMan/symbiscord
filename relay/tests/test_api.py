@@ -2,6 +2,7 @@ import asyncio
 import io
 from types import SimpleNamespace
 
+import discord
 import pytest
 from PIL import Image
 
@@ -435,6 +436,60 @@ async def test_forward(env):
     gone = dict(body, message="1", nonce="fwd-3")
     assert (await client.post("/forward", json=gone, headers=H)).status == 404
     assert (await client.post("/forward", json={"channel": GENERAL}, headers=H)).status == 400
+
+async def test_demo_reforward_preserves_media_and_single_label(env):
+    client, _, backend = env
+    source = backend._history[int(GENERAL)][-1]
+    source.update(attachments=[{"name": "voice-message.ogg"}], embeds=[{"title": "A clip"}],
+                  gif={"src": "/gif?u=demo"}, voice={"src": "/voice?u=demo", "secs": 2})
+    body = {"channel": GENERAL, "message": source["id"], "to": EMPTY, "nonce": "first"}
+    first = (await (await client.post("/forward", json=body, headers=H)).json())["message"]
+    body = {"channel": EMPTY, "message": first["id"], "to": GENERAL, "nonce": "second"}
+    second = (await (await client.post("/forward", json=body, headers=H)).json())["message"]
+    for field in ("text", "attachments", "embeds", "gif", "voice"):
+        assert first[field] == second[field] == source[field]
+    assert first["html"] == second["html"] == '<font color="#949ba4"><i>Forwarded</i></font><br>' + source["html"]
+    assert "raw" not in second
+
+
+@pytest.mark.parametrize("accepted_before_error", [False, True])
+async def test_bridge_forward_retry_uses_upstream_nonce(env, monkeypatch, accepted_before_error):
+    _, relay, backend = env
+    calls, accepted = [], {}
+    nonce = "a forward nonce longer than 25 characters"
+    channel_id, message_id, to_channel = int(GENERAL), 100, int(EMPTY)
+
+    async def request(route, *, json):
+        assert route.method == "POST" and route.url.endswith(f"/channels/{to_channel}/messages")
+        assert json["message_reference"] == {
+            "type": 1, "message_id": message_id, "channel_id": channel_id, "fail_if_not_exists": True,
+        }
+        assert json["enforce_nonce"] is True
+        upstream_nonce = json["nonce"]
+        assert 0 < len(upstream_nonce) <= 25
+        calls.append(upstream_nonce)
+        if len(calls) > 1 or accepted_before_error:
+            accepted.setdefault(upstream_nonce, {"id": "new-forward"})
+        if len(calls) == 1:
+            raise discord.HTTPException(SimpleNamespace(status=502, reason="Bad Gateway"), "lost response")
+        return accepted[upstream_nonce]
+
+    bridge = Bridge.__new__(Bridge)
+    bridge.client = SimpleNamespace(http=SimpleNamespace(request=request), _connection=None)
+    bridge._channel = lambda cid: SimpleNamespace(id=cid, get_partial_message=lambda mid: SimpleNamespace(
+        to_reference=lambda *, type: discord.MessageReference(message_id=mid, channel_id=cid, type=type)))
+    bridge.channel_info = backend.channel_info
+    bridge.render = lambda message: message
+    monkeypatch.setattr(discord, "Message", lambda *, state, channel, data: data)
+    relay.backend = bridge
+
+    with pytest.raises(BackendError, match="lost response"):
+        await relay.forward(channel_id, message_id, to_channel, nonce)
+    assert await relay.forward(channel_id, message_id, to_channel, nonce) == {"id": "new-forward"}
+    assert await relay.forward(channel_id, message_id, to_channel, nonce) == {"id": "new-forward"}
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert len(accepted) == 1
+
 
 
 async def test_emojis(env):

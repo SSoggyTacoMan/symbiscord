@@ -88,6 +88,7 @@ class DemoBackend:
             for i, (cid, name, cat) in enumerate(chans)
         }
         self._history: dict[int, list[dict]] = {cid: [] for cid in self._channels}
+        self._forward_bodies: dict[str, str] = {}
         self._status = "online"
         self._seed_history()
         general = self._history[930000000000000001]
@@ -234,6 +235,7 @@ class DemoBackend:
 
     async def delete(self, channel_id: int, message_id: int) -> None:
         self._history[channel_id].remove(self._find(channel_id, message_id))
+        self._forward_bodies.pop(str(message_id), None)
 
     async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None:
         msg = self._find(channel_id, message_id)
@@ -258,13 +260,16 @@ class DemoBackend:
         page = found[:limit]
         return MentionsPage(page, len(page), page[-1]["id"] if page else "")
 
-    async def forward(self, channel_id: int, message_id: int, to_channel: int) -> dict:
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
         src = self._find(channel_id, message_id)
         if to_channel not in self._channels:
             raise BackendError(404, "unknown_channel")
-        msg = self._make(to_channel, ME_ID, "")
+        msg = self._make(to_channel, ME_ID, "", nonce=nonce)
         msg.pop("raw", None)  # a forward can't be edited
-        msg.update(text=src["text"], html=forwarded_html(src["html"]), attachments=list(src.get("attachments", [])))
+        body = self._forward_bodies.get(src["id"], src["html"])
+        self._forward_bodies[msg["id"]] = body
+        msg.update(text=src["text"], html=forwarded_html(body), attachments=list(src.get("attachments", [])),
+                   embeds=list(src.get("embeds", [])), gif=src.get("gif"), voice=src.get("voice"))
         self._post(to_channel, msg)
         return msg
 
