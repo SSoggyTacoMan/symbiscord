@@ -128,9 +128,10 @@ password.
   sees your own connection, not a data centre.
 - **A relay serves one Discord account.** The first phone to sign in sets the account, and every phone
   with the relay key sees that account. Don't share the key.
-- **The public `.sis` has the owner's relay address built in.** It's useless without that relay's
-  key. Build your own `.sis` with your address in `phone/qml/js/config.js`, or type yours in
-  **Connection settings**.
+- **The public `.sis` works for anyone.** It has the owner's relay address built in, which only
+  matters for that one relay: using it needs the owner's key. With the same `.sis` you can type your
+  own relay's address and key in **Connection settings**, or pick **Direct** mode. You can also build
+  a `.sis` with your address in `phone/qml/js/config.js`.
 - **No server at all:** on Reborn CFW, **Direct** mode talks to Discord from the phone (see below).
 
 **Direct mode changes two things:**
