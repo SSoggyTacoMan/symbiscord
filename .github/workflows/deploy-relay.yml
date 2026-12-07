@@ -1,0 +1,60 @@
+name: Deploy relay
+
+# Pushes to main that touch the relay: run its tests, then ask the server to deploy that
+# commit. The deploy key can only run ~/symbiscord/deploy.sh on the server (a forced
+# command), so this workflow can't do anything else there. Setup: relay/deploy/README.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "relay/**"
+      - ".github/workflows/deploy-relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and never cancel one halfway.
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"     # the server's Python
+      - run: sudo apt-get install -y -qq ffmpeg
+      - run: pip install -q -e 'relay[test]'
+      - run: python -m pytest -q relay
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    # Manual runs deploy too, but only main: deploy.sh refuses commits that aren't on it.
+    if: github.ref == 'refs/heads/main'
+    environment: relay
+    steps:
+      - name: Deploy ${{ github.sha }}
+        env:
+          DEPLOY_KEY: ${{ secrets.RELAY_DEPLOY_KEY }}
+          HOST_KEY: ${{ secrets.RELAY_HOST_KEY }}
+          DEPLOY_HOST: ${{ secrets.RELAY_DEPLOY_HOST }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ] || [ -z "$HOST_KEY" ] || [ -z "$DEPLOY_HOST" ]; then
+            echo "::error::Deploy secrets missing: see relay/deploy/README.md"
+            exit 1
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Pinned host key: never trust whatever answers on first use.
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=20 "$DEPLOY_HOST" "deploy $GITHUB_SHA"
+      - name: Forget the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
