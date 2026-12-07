@@ -283,6 +283,12 @@ def avatar_path(name: str, size: int = 40) -> str:
     return "/avatar?s=" + str(size) + "&name=" + quote(name, safe="")
 
 
+def forwarded_html(body: str) -> str:
+    """A forwarded message: a dim label line above the original's text."""
+    label = _font(DIM_COLOR, "<i>Forwarded</i>")
+    return label + "<br>" + body if body else label
+
+
 # ---------------------------------------------------------------------- reactions
 # A reaction as the phone sees it: `key` is what Discord's reaction endpoints take
 # (the emoji itself, or name:id for a custom one), `label` what the phone shows.
@@ -300,6 +306,24 @@ def reaction(name: str | None, emoji_id: int | str | None, count: int, me: bool)
     else:
         return None
     return {"key": key, "label": label, "n": max(0, int(count)), "me": bool(me)}
+
+
+# A server's own emoji, for the phone's react picker. `raw` is Discord's emoji objects
+# (name, id, animated, available). Ones Discord has switched off (a lost boost level)
+# are left out, and so is any name the reaction key couldn't carry.
+EMOJI_NAME_RE = re.compile(r"^[A-Za-z0-9_~]{1,32}$")
+MAX_SERVER_EMOJIS = 500  # a fully boosted server: 250 still + 250 animated
+
+
+def emoji_choices(raw: list[dict]) -> list[dict]:
+    out = []
+    for e in raw or []:
+        name, eid = str(e.get("name") or ""), str(e.get("id") or "")
+        if e.get("available") is False or not EMOJI_NAME_RE.match(name) or not eid.isdigit() or len(eid) > 20:
+            continue
+        out.append({"key": name + ":" + eid, "label": ":" + name + ":", "animated": bool(e.get("animated"))})
+    out.sort(key=lambda c: (c["label"].lower(), c["key"]))
+    return out[:MAX_SERVER_EMOJIS]
 
 
 def apply_reaction(reactions: list[dict] | None, entry: dict, delta: int, mine: bool) -> list[dict]:

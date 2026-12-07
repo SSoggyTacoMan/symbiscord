@@ -178,6 +178,17 @@ async def post_message(request: web.Request) -> web.Response:
     return jresp({"message": msg})
 
 
+async def post_forward(request: web.Request) -> web.Response:
+    data = await _body(request)
+    msg = await request.app[RELAY].forward(
+        _body_int(data, "channel", required=True),
+        _body_int(data, "message", required=True),
+        _body_int(data, "to", required=True),
+        str(data["nonce"])[:64] if data.get("nonce") else None,
+    )
+    return jresp({"message": msg})
+
+
 UPLOAD_MAX = 1024 * 1024        # the app sends at most ~900 KB (photos.h PHOTO_MAX_BYTES)
 UPLOAD_FIELDS = ("channel", "content", "nonce", "reply_to")
 
@@ -328,6 +339,12 @@ async def get_pins(request: web.Request) -> web.Response:
     return resp
 
 
+async def get_emojis(request: web.Request) -> web.Response:
+    resp = jresp(await request.app[RELAY].emojis(_int(request, "channel", required=True)))
+    resp.enable_compression()
+    return resp
+
+
 async def get_gifs(request: web.Request) -> web.Response:
     resp = jresp(await request.app[RELAY].gifs(request.query.get("q", "")))
     resp.enable_compression()
@@ -462,10 +479,12 @@ def make_app(relay: Relay, media_cache: MediaCache) -> web.Application:
     r.add_post("/edit", post_edit)
     r.add_post("/delete", post_delete)
     r.add_post("/react", post_react)
+    r.add_post("/forward", post_forward)
     r.add_post("/read", post_read)
     r.add_post("/status", post_status)
     r.add_get("/mentions", get_mentions)
     r.add_get("/pins", get_pins)
+    r.add_get("/emojis", get_emojis)
     r.add_get("/gifs", get_gifs)
     r.add_get("/events", events)
     r.add_get("/media", media)

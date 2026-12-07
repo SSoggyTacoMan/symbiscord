@@ -18,7 +18,7 @@ from .highlight import HighlightInput, HighlightRules, is_highlight
 from .hub import Hub
 from .media import clean_photo
 from .ratelimit import TokenBucket
-from .render import EMOJI_KEY_RE, apply_reaction, emojize, gif_result, snippet
+from .render import EMOJI_KEY_RE, apply_reaction, emoji_choices, emojize, gif_result, snippet
 from .store import Store
 
 log = logging.getLogger("symrelay")
@@ -26,6 +26,7 @@ log = logging.getLogger("symrelay")
 MAX_CONTENT = 2000
 STATUSES = ("online", "idle", "dnd", "invisible")
 MENTIONS_MAX = 50
+DM_GUILD = 0  # the pseudo-server the backends file DMs under
 NONCE_TTL = 600  # seconds a send nonce is remembered for retry de-duplication
 
 
@@ -78,12 +79,14 @@ class Backend(Protocol):
     async def edit(self, channel_id: int, message_id: int, content: str) -> dict: ...
     async def delete(self, channel_id: int, message_id: int) -> None: ...
     async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None: ...
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict: ...
     async def send_photo(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes, filename: str
     ) -> dict: ...
     async def set_status(self, status: str) -> None: ...
     async def mentions(self, before: int | None, limit: int) -> MentionsPage: ...
     async def pins(self, channel_id: int) -> list[dict]: ...
+    async def emojis(self, guild_id: int) -> list[dict]: ...  # Discord's raw emoji objects
     async def gifs(self, query: str) -> list[dict]: ...  # Discord's raw GIF search entries
     async def send_voice(
         self, channel_id: int, nonce: str | None, reply_to: int | None, ogg: bytes, secs: float, waveform: str
@@ -351,6 +354,20 @@ class Relay:
             nonce, lambda: self.backend.send(channel_id, self._expand_mentions(channel_id, content), nonce, reply_to)
         )
 
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
+        """Discord's own forward: the message shows up in `to_channel` with a Forwarded label.
+        Counted against the send limit like any message. A repeated nonce gets the first answer
+        even if the source channel has since become unreadable."""
+        if self.backend.channel_info(to_channel) is None:
+            raise BackendError(404, "unknown_channel")
+
+        async def post() -> dict:
+            if self.backend.channel_info(channel_id) is None:
+                raise BackendError(404, "unknown_channel")
+            return await self.backend.forward(channel_id, message_id, to_channel, nonce)
+
+        return await self._once(nonce, post)
+
     async def send_photo(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes
     ) -> dict:
@@ -498,6 +515,15 @@ class Relay:
         if self.backend.channel_info(channel_id) is None:
             raise BackendError(404, "unknown_channel")
         return {"channel": str(channel_id), "messages": await self.backend.pins(channel_id)}
+
+    async def emojis(self, channel_id: int) -> dict:
+        """React picker: the custom emoji of the channel's server (none in DMs)."""
+        info = self.backend.channel_info(channel_id)
+        if info is None:
+            raise BackendError(404, "unknown_channel")
+        guild = int(info.get("guild") or 0)
+        raw = await self.backend.emojis(guild) if guild != DM_GUILD else []
+        return {"channel": str(channel_id), "emojis": emoji_choices(raw)}
 
     async def gifs(self, query: str) -> dict:
         """GIF picker: search, or trending when the query is empty."""

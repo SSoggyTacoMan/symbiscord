@@ -31,6 +31,8 @@ Plain HTTP/1.1 + JSON on the LAN. Designed for Qt 4.7/4.8 `XMLHttpRequest` and P
 | GET | `/gif?u=<url>&s=16..240` | An animated GIF shrunk for the phone (≤ 90 frames, ~1.5 MiB). Discord, Tenor and Giphy media hosts only. Direct mode loads the (already small) GIF itself. |
 | POST | `/status` | `{status}` (`online`, `idle`, `dnd`, `invisible`) → `{status}`. Saved to the account's settings, like the official clients. Everyone's phones get a `presence` event. `400 bad_status` otherwise. |
 | GET | `/mentions[?before=ID][&limit=1..50]` | Recent pings (Discord keeps a week), newest first: `{messages:[...], more, next}`; ask for `before=next` to page on (`next` can point past pings the phone can't open). Each message also has `where`: `"#general · Server"`, `"@Name"` for a DM, or a group DM's name. Only channels the phone can open. |
+| POST | `/forward` | `{channel, message, to, nonce?}` → `{message}`: Discord's own forward of `message` into channel `to`. Counted against the send limit; a repeated `nonce` returns the same message. `404 unknown_channel` / `unknown_message`, `403 forbidden` if you can't send there |
+| GET | `/emojis?channel=ID` | `{channel, emojis:[{key, label, animated}]}`: the custom emoji of the channel's server for the react picker, sorted by name (`[]` in DMs). `key` is `name:id`, ready for `/react`. Emoji Discord has switched off are left out; at most 500 |
 | GET | `/pins?channel=ID` | `{channel, messages:[...]}`: the channel's pinned messages, most recently pinned first |
 | POST | `/typing` | `{channel}`: shows "you are typing" on Discord for ~10 s |
 | POST | `/read` | `{channel, message_id?}`: move the read marker (default: newest) → `{unread, mentions, has_unread}` |
@@ -86,6 +88,8 @@ Differences:
 
 `gif` is the message's first GIF (a `.gif` attachment, or a Tenor/Giphy embed mapped to a small
 real GIF); a message that is only the GIF's link has empty `text`/`html`, like Discord shows it.
+A forwarded message shows the original's text, attachments and embeds; its `html` starts with a dim
+`<i>Forwarded</i>` line (`render.forwarded_html`), it has no `reply` and no `raw` (forwards can't be edited).
 `voice` is a voice message or audio attachment: `wave` is 40 digits 1–9 (Discord's waveform),
 `opus` says it is OGG/Opus (direct mode can't play those).
 

@@ -80,6 +80,8 @@ direct mode:  QML ──same calls, same JSON──> js/direct.js (in the app) �
 | Status (Online / Idle / DND / Invisible) | `PATCH /users/@me/settings-proto/1` with a hand-built `PreloadedUserSettings` protobuf, plus gateway op 3; read back from READY's `user_settings_proto` and `USER_SETTINGS_PROTO_UPDATE` |
 | Mentions inbox | `GET /users/@me/mentions` (Discord keeps a week) |
 | Pinned messages | `GET /channels/{id}/messages/pins` |
+| Forward a message | `POST /channels/{to}/messages` with `message_reference.type = 1`, like `Message.forward()`; received forwards render from `message_snapshots[0]` like the relay |
+| React with a server's own emoji | `GET /guilds/{id}/emojis` when the picker opens (the gateway's emoji lists are dropped in `wire.c` to save memory); same list as the relay (`emojiChoices`, parity-tested) |
 | Send a photo | `native.uploadPhoto`: shrinks and re-encodes the picture on a worker thread (no EXIF), then a multipart create-message (`payload_json` + `files[0]`) through the app's network manager. Only Discord's create-message URL or the relay's `/upload` are accepted |
 | Edit, delete, remove a reaction | PATCH / DELETE through `native.httpCustom` (Qt 4.7's XMLHttpRequest refuses those verbs) |
 

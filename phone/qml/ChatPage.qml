@@ -85,6 +85,11 @@ Page {
                 onClicked: page.openReactions()
             }
             MenuItem {
+                text: "Forward\u2026"
+                visible: msgMenu.sendState === "" && !msgMenu.systemMsg
+                onClicked: page.openForward()
+            }
+            MenuItem {
                 text: "Edit"
                 visible: msgMenu.mine && msgMenu.sendState === "" && !msgMenu.systemMsg && msgMenu.raw !== ""
                 onClicked: page.startEdit(msgMenu.mid, msgMenu.raw)
@@ -176,6 +181,9 @@ Page {
             var q = quickReactions[j];
             if (!have[q[0]]) reactModel.append({ name: q[1], key: q[0], on: false });
         }
+        // DMs have no server emoji of their own.
+        if (page.client.currentGuild !== page.client.dmGuild)
+            reactModel.append({ name: "Server emoji\u2026", key: "", on: false });
         reactDialog.cid = page.client.currentChannel;
         reactDialog.mid = msgMenu.mid;
         reactDialog.selectedIndex = -1;
@@ -193,8 +201,77 @@ Page {
         onAccepted: {
             if (selectedIndex < 0 || selectedIndex >= reactModel.count) return;
             var r = reactModel.get(selectedIndex);
+            if (r.key === "") { page.openServerEmojis(cid, mid); return; }
             page.client.react(cid, mid, r.key, !r.on);
             page.app.tap();
+        }
+    }
+
+    // The server's custom emoji, shown by name: the dialog rows are plain text.
+    // Animated ones only work with Nitro, so they're marked.
+    function openServerEmojis(cid, mid) {
+        page.app.tap();
+        page.client.loadEmojis(cid, function (list) {
+            if (page.client.currentChannel !== cid) return;   // swiped away meanwhile
+            if (list === null) { page.app.toast("Couldn't load this server's emoji."); return; }
+            if (list.length === 0) { page.app.toast("This server has no emoji of its own."); return; }
+            serverEmojiModel.clear();
+            for (var i = 0; i < list.length; i++) {
+                var e = list[i];
+                serverEmojiModel.append({ name: e.label + (e.animated ? " (animated)" : ""), key: e.key });
+            }
+            serverEmojiDialog.cid = cid;
+            serverEmojiDialog.mid = mid;
+            serverEmojiDialog.selectedIndex = -1;
+            serverEmojiDialog.open();
+        });
+    }
+
+    ListModel { id: serverEmojiModel }
+
+    SelectionDialog {
+        id: serverEmojiDialog
+        property string cid: ""
+        property string mid: ""
+        titleText: "Server emoji"
+        model: serverEmojiModel
+        onAccepted: {
+            if (selectedIndex < 0 || selectedIndex >= serverEmojiModel.count) return;
+            page.client.react(cid, mid, serverEmojiModel.get(selectedIndex).key, true);
+            page.app.tap();
+        }
+    }
+
+    // ---- forward: pick a DM or a channel of this server; Discord shows it as forwarded.
+    ListModel { id: forwardModel }
+
+    function openForward() {
+        var cid = page.client.currentChannel;
+        var list = page.client.forwardTargets(cid);
+        if (list.length === 0) { page.app.toast("Nowhere to forward to yet."); return; }
+        forwardModel.clear();
+        for (var i = 0; i < list.length; i++)
+            forwardModel.append({ name: String(list[i].name).replace(/</g, "\u2039"), cid: list[i].cid });
+        forwardDialog.cid = cid;
+        forwardDialog.mid = msgMenu.mid;
+        forwardDialog.selectedIndex = -1;
+        forwardDialog.open();
+    }
+
+    SelectionDialog {
+        id: forwardDialog
+        property string cid: ""
+        property string mid: ""
+        titleText: "Forward to"
+        model: forwardModel
+        onAccepted: {
+            if (selectedIndex < 0 || selectedIndex >= forwardModel.count) return;
+            var to = forwardModel.get(selectedIndex);
+            var name = to.name;
+            page.app.tap();
+            page.client.forward(cid, mid, to.cid, function (ok) {
+                if (ok) page.app.toast("Forwarded to " + name + ".");
+            });
         }
     }
 

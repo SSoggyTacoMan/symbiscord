@@ -13,7 +13,7 @@ import time
 
 from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
-from .render import Resolvers, apply_reaction, avatar_path, editable, reaction, to_html, to_text
+from .render import Resolvers, apply_reaction, avatar_path, editable, forwarded_html, reaction, to_html, to_text
 
 DISCORD_EPOCH_MS = 1420070400000
 ME_ID = 900000000000000001
@@ -257,6 +257,28 @@ class DemoBackend:
         found.sort(key=lambda m: int(m["id"]), reverse=True)
         page = found[:limit]
         return MentionsPage(page, len(page), page[-1]["id"] if page else "")
+
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
+        src = self._find(channel_id, message_id)
+        if to_channel not in self._channels:
+            raise BackendError(404, "unknown_channel")
+        msg = self._make(to_channel, ME_ID, "", nonce=nonce)
+        msg.pop("raw", None)  # a forward can't be edited
+        # Forwarding a forward passes on the original, under one label.
+        body, label = src["html"], forwarded_html("")
+        if body == label or body.startswith(label + "<br>"):
+            body = body[len(label) + 4:]
+        msg.update(text=src["text"], html=forwarded_html(body), attachments=list(src.get("attachments", [])))
+        self._post(to_channel, msg)
+        return msg
+
+    async def emojis(self, guild_id: int) -> list[dict]:
+        if guild_id != 920000000000000001:
+            return []
+        return [{"name": "nokia_tune", "id": 950000000000000001, "animated": False},
+                {"name": "n8", "id": 950000000000000002, "animated": False},
+                {"name": "spinning_snake", "id": 950000000000000003, "animated": True},
+                {"name": "retired", "id": 950000000000000004, "available": False}]
 
     async def pins(self, channel_id: int) -> list[dict]:
         ids = self._pinned.get(channel_id, [])

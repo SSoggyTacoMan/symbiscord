@@ -317,6 +317,12 @@ function font(color, inner, bold) {
     return '<font color="' + color + '">' + inner + "</font>";
 }
 
+// render.forwarded_html: a dim label line above a forward's original text.
+function forwardedHtml(body) {
+    var label = font(DIM_COLOR, "<i>Forwarded</i>");
+    return body ? label + "<br>" + body : label;
+}
+
 // The StyledText subset (<b> <i> <u> <font color> <br>). Input is untrusted: escape
 // first, then add tags. JavaScriptCore here has no lookbehind, so the italic rules
 // match the character before as a group and put it back.
@@ -1193,6 +1199,12 @@ function renderMsg(m) {
     var r = resolvers(gid, m);
     var raw = m.content || "";
     var type = m.type || 0;
+    // A forward carries the original in a snapshot; show that, under a "Forwarded" label.
+    var snaps = m.message_snapshots;
+    var fwd = m.message_reference && m.message_reference.type === 1 && snaps instanceof Array &&
+              snaps.length && snaps[0] && snaps[0].message ? snaps[0].message : null;
+    if (fwd) raw = fwd.content || "";
+    var src = fwd || m;
     var name = (m.member && m.member.nick) || nameIn(gid, author) || "unknown";
 
     var sysText = null;
@@ -1203,7 +1215,7 @@ function renderMsg(m) {
 
     var text = raw ? toText(raw, r) : "";
     var attachments = [];
-    var at = m.attachments || [];
+    var at = src.attachments || [];
     for (var i = 0; i < at.length; i++) {
         var a = at[i];
         var isImg = String(a.content_type || "").indexOf("image/") === 0;
@@ -1212,7 +1224,7 @@ function renderMsg(m) {
                            thumb: isImg ? mediaPath(a.proxy_url || a.url, 240) : null });
     }
     var embeds = [];
-    var em = m.embeds || [];
+    var em = src.embeds || [];
     for (var j = 0; j < em.length && j < 2; j++) {
         var e = em[j];
         var title = e.title || (e.author ? e.author.name : null);
@@ -1236,7 +1248,7 @@ function renderMsg(m) {
         for (var g = 0; g < em.length; g++) if (em[g].url === bare) onlyLink = true;
     var reply = null;
     var refId = m.message_reference ? m.message_reference.message_id : null;
-    var ref = m.referenced_message;
+    var ref = fwd ? null : m.referenced_message;
     if (ref && ref.id) {
         rememberUser(ref.author);
         reply = { id: ref.id, author: nameIn(gid, ref.author) || "unknown",
@@ -1269,7 +1281,8 @@ function renderMsg(m) {
             bot: !!author.bot
         },
         text: sysText || (onlyLink ? "" : text),
-        html: sysText ? "<i>" + escapeHtml(sysText, true) + "</i>" : (onlyLink ? "" : toHtml(raw, r)),
+        html: sysText ? "<i>" + escapeHtml(sysText, true) + "</i>"
+            : fwd ? forwardedHtml(onlyLink ? "" : toHtml(raw, r)) : (onlyLink ? "" : toHtml(raw, r)),
         system: !!sysText,
         ts: sfTime(m.id),
         edited: !!m.edited_timestamp,
@@ -1283,7 +1296,7 @@ function renderMsg(m) {
         voice: voice,
         reactions: renderReactions(m.reactions)
     };
-    if (mine && !sysText) out.raw = editable(raw);
+    if (mine && !sysText && !fwd) out.raw = editable(raw);   // Discord can't edit a forward
     return out;
 }
 
@@ -1946,6 +1959,53 @@ function react(cid, mid, emoji, on, cb) {
     });
 }
 
+// Discord's own forward (Message.forward): a message whose reference has type 1. Counted
+// against the send limit, and a nonce de-duplicates retries like send().
+function forward(cid, mid, to, nonce, cb) {
+    if (!channelInfo(to)) return cb(new BackendError(404, "unknown_channel"));
+    var t = now(), k;
+    for (k in sends) if (own(sends, k) && t - sends[k].t > NONCE_TTL) delete sends[k];
+    if (nonce && own(sends, nonce)) {
+        var s = sends[nonce];
+        if (s.done) return cb(null, s.msg);
+        s.waiters.push(cb);
+        return;
+    }
+    // A repeated nonce got its answer above, even if the source has since become unreadable.
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
+    var wait = bucket.take();
+    if (wait) {
+        var e = new BackendError(429, "rate_limited");
+        e.retryAfter = wait;
+        return cb(e);
+    }
+    var entry = { t: t, done: false, msg: null, waiters: [cb] };
+    if (nonce) sends[nonce] = entry;
+    var src = channels[cid];
+    var ref = { type: 1, message_id: String(mid), channel_id: cid, fail_if_not_exists: true };
+    if (src && src.guild && src.guild !== DM_GUILD) ref.guild_id = src.guild;
+    var body = { content: "", tts: false, flags: 0, message_reference: ref };
+    if (nonce) {
+        body.nonce = nonce;
+        body.enforce_nonce = true;
+    }
+    api("POST", "/channels/" + to + "/messages", body, function (err, m) {
+        var w = entry.waiters;
+        entry.waiters = [];
+        if (err) {
+            if (nonce && sends[nonce] === entry) delete sends[nonce];
+            if (err.status === 404) err = new BackendError(404, "unknown_message");
+            else if (err.status === 403) err = new BackendError(403, "forbidden", "you can't send messages there");
+            for (var i = 0; i < w.length; i++) w[i](err);
+            return;
+        }
+        var msg = renderMsg(m);
+        entry.done = true;
+        entry.msg = msg;
+        for (var j = 0; j < w.length; j++) w[j](null, msg);
+    });
+}
+
 // ---- status (Client.change_presence): saved in the account's settings proto, like the
 // official clients, so it sticks across sessions and devices.
 
@@ -2062,6 +2122,37 @@ function pins(cid, cb) {
         for (var i = 0; i < items.length; i++)
             if (items[i] && items[i].message) out.push(renderMsg(items[i].message));
         cb(null, { channel: cid, messages: out });
+    });
+}
+
+// React picker: the channel's server's own emoji (render.emoji_choices). The gateway's
+// copy is dropped in wire.c to save memory, so ask Discord when the picker opens.
+var EMOJI_NAME_RE = /^[A-Za-z0-9_~]{1,32}$/;
+var MAX_SERVER_EMOJIS = 500;
+
+function emojiChoices(raw) {
+    var out = [], list = raw instanceof Array ? raw : [];
+    for (var i = 0; i < list.length; i++) {
+        var e = list[i] || {};
+        var name = String(e.name || ""), eid = String(e.id || "");
+        if (e.available === false || !EMOJI_NAME_RE.test(name) || !/^\d{1,20}$/.test(eid)) continue;
+        out.push({ key: name + ":" + eid, label: ":" + name + ":", animated: !!e.animated });
+    }
+    out.sort(function (a, b) {
+        var la = a.label.toLowerCase(), lb = b.label.toLowerCase();
+        if (la !== lb) return la < lb ? -1 : 1;
+        return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    });
+    return out.slice(0, MAX_SERVER_EMOJIS);
+}
+
+function serverEmojis(cid, cb) {
+    var info = channelInfo(cid);
+    if (!info) throw new BackendError(404, "unknown_channel");
+    if (info.guild === DM_GUILD) return cb(null, { channel: cid, emojis: [] });
+    api("GET", "/guilds/" + info.guild + "/emojis", null, function (err, res) {
+        if (err) return cb(err);
+        cb(null, { channel: cid, emojis: emojiChoices(res) });
     });
 }
 
@@ -2898,6 +2989,16 @@ function route(method, p, body, done) {
         if (dc === null || dm === null) throw new BackendError(400, "missing_param", dc === null ? "channel" : "message");
         deleteMessage(dc, dm, function (err) { done(err, err ? null : { ok: true }); });
         return null;
+    case "POST /forward":
+        needSignIn();
+        var fc = intParam(body.channel), fm = intParam(body.message), ft = intParam(body.to);
+        if (fc === null) throw new BackendError(400, "missing_param", "channel");
+        if (fm === null) throw new BackendError(400, "missing_param", "message");
+        if (ft === null) throw new BackendError(400, "missing_param", "to");
+        forward(fc, fm, ft, body.nonce ? clip(String(body.nonce), 25) : null, function (err, msg) {
+            done(err, err ? null : { message: msg });
+        });
+        return null;
     case "POST /react":
         needSignIn();
         var rc2 = intParam(body.channel), rm = intParam(body.message);
@@ -2921,6 +3022,12 @@ function route(method, p, body, done) {
         var pc = intParam(q.channel);
         if (pc === null) throw new BackendError(400, "missing_param", "channel");
         pins(pc, done);
+        return null;
+    case "GET /emojis":
+        needSignIn();
+        var ec = intParam(q.channel);
+        if (ec === null) throw new BackendError(400, "missing_param", "channel");
+        serverEmojis(ec, done);
         return null;
     case "GET /gifs":
         needSignIn();

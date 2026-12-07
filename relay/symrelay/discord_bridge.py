@@ -18,7 +18,7 @@ import discord
 from .core import BackendError, MentionsPage, Relay
 from .highlight import HighlightInput
 from .render import (MAX_REACTIONS, Resolvers, avatar_path, editable, media_path, message_gif, message_voice,
-                     reaction, snippet, to_html, to_text)
+                     forwarded_html, reaction, snippet, to_html, to_text)
 
 log = logging.getLogger("symrelay.discord")
 
@@ -174,6 +174,14 @@ class Bridge:
         guild = m.guild
         r = self._resolvers(guild)
         raw = m.content or ""
+        # A forward carries the original in a snapshot; show that, under a "Forwarded" label.
+        snaps = getattr(m, "message_snapshots", None) or []
+        fwd = snaps[0] if snaps and m.reference is not None \
+            and m.reference.type == discord.MessageReferenceType.forward else None
+        if fwd is not None:
+            raw = fwd.content or ""
+        src_attachments = fwd.attachments if fwd is not None else m.attachments
+        src_embeds = fwd.embeds if fwd is not None else m.embeds
         # Resolve names that only arrive inline with the message (no members intent needed).
         names = {u.id: u.display_name for u in m.mentions}
         base_user = r.user
@@ -186,7 +194,7 @@ class Bridge:
 
         text = to_text(raw, r) if raw else ""
         attachments = []
-        for a in m.attachments:
+        for a in src_attachments:
             is_img = (a.content_type or "").startswith("image/")
             attachments.append({
                 "name": a.filename,
@@ -196,7 +204,7 @@ class Bridge:
                 "thumb": media_path(a.proxy_url or a.url, 240) if is_img else None,
             })
         embeds = []
-        for e in m.embeds[:2]:
+        for e in src_embeds[:2]:
             title = e.title or (e.author.name if e.author else None)
             desc = e.description or ""
             if title or desc:
@@ -206,7 +214,7 @@ class Bridge:
                     "color": str(e.colour) if e.colour else None,
                 })
         att_dicts = []
-        for a in m.attachments:
+        for a in src_attachments:
             d = a.to_dict()
             if getattr(a, "duration", None) is not None:
                 d["duration_secs"] = a.duration
@@ -215,11 +223,11 @@ class Bridge:
 
                 d["waveform"] = base64.b64encode(a.waveform).decode()
             att_dicts.append(d)
-        gif = message_gif(att_dicts, [e.to_dict() for e in m.embeds])
+        gif = message_gif(att_dicts, [e.to_dict() for e in src_embeds])
         voice = message_voice(att_dicts)
         # A message that is only a GIF link shows just the GIF, like Discord does.
         only_link = bool(gif) and not sys_text and raw.strip() != "" and " " not in raw.strip() \
-            and any(raw.strip() == (e.url or "") for e in m.embeds)
+            and any(raw.strip() == (e.url or "") for e in src_embeds)
         reactions = []
         for rx in m.reactions[:MAX_REACTIONS]:
             e = rx.emoji
@@ -228,7 +236,7 @@ class Bridge:
                 reactions.append(item)
         reply = None
         ref_id = m.reference.message_id if m.reference else None
-        resolved = m.reference.resolved if m.reference else None
+        resolved = m.reference.resolved if m.reference and fwd is None else None
         if isinstance(resolved, discord.Message):
             reply = {
                 "id": str(resolved.id),
@@ -262,7 +270,8 @@ class Bridge:
                 "bot": author.bot,
             },
             "text": sys_text or ("" if only_link else text),
-            "html": ("<i>" + sys_text + "</i>") if sys_text else ("" if only_link else to_html(raw, r)),
+            "html": ("<i>" + sys_text + "</i>") if sys_text else forwarded_html("" if only_link else to_html(raw, r))
+            if fwd is not None else ("" if only_link else to_html(raw, r)),
             "system": bool(sys_text),
             "ts": int(m.created_at.timestamp()),
             "edited": m.edited_at is not None,
@@ -275,7 +284,8 @@ class Bridge:
             "gif": gif,
             "voice": voice,
             "reactions": reactions,
-            **({"raw": editable(raw)} if mine and not sys_text else {}),
+            # Discord can't edit a forward.
+            **({"raw": editable(raw)} if mine and not sys_text and fwd is None else {}),
         }
 
     # ------------------------------------------------------------------ Backend API
@@ -487,6 +497,28 @@ class Bridge:
             if ch is not None and self._readable(ch):
                 out.append(self.render(m))
         return MentionsPage(out, len(found), str(found[-1].id) if found else "")
+
+    async def emojis(self, guild_id: int) -> list[dict]:
+        # From the gateway's cache: no request to Discord for opening the picker.
+        g = self.client.get_guild(guild_id)
+        if g is None:
+            return []
+        return [{"name": e.name, "id": e.id, "animated": e.animated, "available": e.available} for e in g.emojis]
+
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
+        src, dst = self._channel(channel_id), self._channel(to_channel)
+        # Message.forward() by hand, so the phone's nonce goes to Discord like a normal send.
+        ref = src.get_partial_message(message_id).to_reference(
+            fail_if_not_exists=True, type=discord.MessageReferenceType.forward)
+        try:
+            m = await dst.send(reference=ref, nonce=nonce)
+        except discord.NotFound:
+            raise BackendError(404, "unknown_message")
+        except discord.Forbidden:
+            raise BackendError(403, "forbidden", "you can't send messages there")
+        except discord.HTTPException as e:
+            raise BackendError(502, "discord_error", str(e.text or e)[:200])
+        return self.render(m)
 
     async def pins(self, channel_id: int) -> list[dict]:
         ch = self._channel(channel_id)
