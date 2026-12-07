@@ -52,6 +52,11 @@ cp .env.example .env
 The relay prints the address and port to enter on the phone. Run the tests with
 `uv pip install -e '.[test]' && .venv/bin/python -m pytest`.
 
+### Automatic deploys
+
+The owner's production relay updates itself when relay changes reach `main`: see
+[deploy/README.md](deploy/README.md) for how, and the one-time setup.
+
 ### Keep it running (Linux / Raspberry Pi, systemd)
 
 ```ini

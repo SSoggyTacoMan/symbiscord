@@ -38,6 +38,7 @@ original brief. Read [docs/JOURNAL.md](docs/JOURNAL.md) for what happened when, 
 | `phone/native/tests/` | Host-side C tests for `wire.c` (fuzzed against Python's json) and the WebSocket framing |
 | `phone/3rdparty/` | Vendored mbedtls and qrcodegen. **Never edit, never review** (Sonar and CodeRabbit skip it) |
 | `pys60/symbiscord_pipe.py` | PyS60 pipe test: phone → relay → Discord with no SDK |
+| `.github/workflows/deploy-relay.yml`, `relay/deploy/` | Relay auto-deploy on pushes to `main` touching `relay/`: tests, then a forced-command SSH deploy with rollback |
 | `.github/workflows/build-sis.yml` | CI that builds the `.sis` on a Windows runner: on pushes to `main` touching `phone/` (then a GitHub release `build-<n>`), or by hand for any branch |
 
 ## Commands
@@ -114,16 +115,24 @@ C++ or QML, say plainly that it is unverified, and suggest the CI build.
 - The production relay runs on a **shared** server, as the systemd unit `symbiscord`, behind nginx
   on ports 9443 (TLS) and 9080. Other people's services run there too: never touch configs that
   aren't Symbiscord's, and always run `nginx -t` before reloading nginx.
-- Deploys are manual (rsync `relay/`, reinstall the venv if dependencies changed, restart `symbiscord`).
-  Voice messages need `ffmpeg` on the server. Without it, `/voice` answers `501 no_ffmpeg` and everything else works.
-- Deploy only when the owner asks.
+- Deploys are automatic: a push to `main` that touches `relay/` runs *Deploy relay*
+  (`.github/workflows/deploy-relay.yml`): tests, then `deploy <sha>` over SSH. The deploy key is
+  tied to `~/symbiscord/deploy.sh` (forced command), which copies `relay/`, keeps `.env`/db/token/venv,
+  reinstalls dependencies if `pyproject.toml` changed, restarts `symbiscord` and rolls back if
+  `/health` fails. See [relay/deploy/README.md](relay/deploy/README.md). So **merging relay changes
+  to `main` deploys them**.
+- `deploy.sh` on the server is not updated by deploys: after changing it, the owner copies it by hand.
+  Never widen what the deploy key may run.
+- Voice messages need `ffmpeg` on the server. Without it, `/voice` answers `501 no_ffmpeg` and everything else works.
+- Deploy by hand (rsync, restart) only when the owner asks.
 
 ## Conventions
 
 - Commit subjects: `Area: what changed`, written in plain words (`Relay: …`, `Phone: …`, `Direct mode: …`,
   `Docs: …`, `CI: …`). Group a commit by feature or area, with its tests and docs in the same commit.
 - Commit and push only when the owner asks. A manual CI `.sis` build of a branch costs a Windows runner: suggest it, don't run it unasked.
-  Merging to `main` builds and releases on its own, so a merge publishes a public `.sis`.
+  Merging to `main` builds and releases on its own, so a merge publishes a public `.sis` and
+  deploys relay changes to the production relay.
 - Comments explain *why* in short, plain sentences (see `MessageDelegate.qml`, `pairserver.h`).
   User-facing strings are short and concrete, with no jargon.
 - When a feature lands, update in the same change: `README.md` (features, risk, status table),

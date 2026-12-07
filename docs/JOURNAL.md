@@ -3,6 +3,18 @@
 What got built, when, and what was learned on the way. Newest first. Add an entry for each
 meaningful batch of work; keep it short and say what is still unverified.
 
+## 2026-12-07 — Automatic relay deploys
+
+- New workflow *Deploy relay*: on pushes to `main` touching `relay/` (or by hand) it runs the relay
+  tests, then logs in with a deploy key and asks for `deploy <sha>`.
+- The key is tied to `~/symbiscord/deploy.sh` by a forced command with `restrict`, so it can't run
+  anything else. The script refuses commits not on `main`, keeps runtime files, reinstalls
+  dependencies only when `pyproject.toml` changed, and rolls back if `/health` doesn't answer.
+- Tested on the Mac with stubbed `flock`/`sudo`/`curl`: refusals, a real deploy from GitHub, and
+  the rollback. **Unverified:** the first run on the server; needs the one-time setup in
+  `relay/deploy/README.md` (deploy key, GitHub environment `relay` with three secrets).
+- Build 23 (PR #4, forward + server emoji) released; the relay was not redeployed for it yet.
+
 ## 2026-12-06 — Forward
 
 - Long-press → **Forward…** → a list of recent DMs, then this server's channels (not the message's
