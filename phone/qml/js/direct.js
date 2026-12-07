@@ -1962,7 +1962,7 @@ function react(cid, mid, emoji, on, cb) {
 // Discord's own forward (Message.forward): a message whose reference has type 1. Counted
 // against the send limit, and a nonce de-duplicates retries like send().
 function forward(cid, mid, to, nonce, cb) {
-    if (!channelInfo(cid) || !channelInfo(to)) return cb(new BackendError(404, "unknown_channel"));
+    if (!channelInfo(to)) return cb(new BackendError(404, "unknown_channel"));
     var t = now(), k;
     for (k in sends) if (own(sends, k) && t - sends[k].t > NONCE_TTL) delete sends[k];
     if (nonce && own(sends, nonce)) {
@@ -1971,6 +1971,8 @@ function forward(cid, mid, to, nonce, cb) {
         s.waiters.push(cb);
         return;
     }
+    // A repeated nonce got its answer above, even if the source has since become unreadable.
+    if (!channelInfo(cid)) return cb(new BackendError(404, "unknown_channel"));
     var wait = bucket.take();
     if (wait) {
         var e = new BackendError(429, "rate_limited");

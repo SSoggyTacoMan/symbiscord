@@ -86,6 +86,10 @@ and the relay side is fully tested. These parts rely on platform behaviour I cou
   WLAN address from `QNetworkInterface`. If the address shows empty, the WLAN connection isn't up yet.
 - **GIFs**: `AnimatedImage` needs Qt's GIF image plugin (part of Belle's Qt) and, in direct mode,
   TLS 1.2 to Tenor/Giphy too.
+- **Server emoji and Forward** (unverified): both open a second `SelectionDialog` from the first
+  dialog's accept handler (React… → Server emoji…, and the Forward to list from the long-press
+  menu). If the second list flickers or never opens, open it from a short `Timer` instead. Check
+  that a reaction with a server emoji appears, and that a forward shows the dim *Forwarded* line.
 - **`Text.StyledText`** for message formatting (Qt Quick 1.1). If your Qt build lacks it, change
   `textFormat` in `MessageDelegate.qml` to `Text.RichText` (slower) or `Text.PlainText` with `body`.
 

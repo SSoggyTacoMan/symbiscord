@@ -258,13 +258,17 @@ class DemoBackend:
         page = found[:limit]
         return MentionsPage(page, len(page), page[-1]["id"] if page else "")
 
-    async def forward(self, channel_id: int, message_id: int, to_channel: int) -> dict:
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
         src = self._find(channel_id, message_id)
         if to_channel not in self._channels:
             raise BackendError(404, "unknown_channel")
-        msg = self._make(to_channel, ME_ID, "")
+        msg = self._make(to_channel, ME_ID, "", nonce=nonce)
         msg.pop("raw", None)  # a forward can't be edited
-        msg.update(text=src["text"], html=forwarded_html(src["html"]), attachments=list(src.get("attachments", [])))
+        # Forwarding a forward passes on the original, under one label.
+        body, label = src["html"], forwarded_html("")
+        if body == label or body.startswith(label + "<br>"):
+            body = body[len(label) + 4:]
+        msg.update(text=src["text"], html=forwarded_html(body), attachments=list(src.get("attachments", [])))
         self._post(to_channel, msg)
         return msg
 

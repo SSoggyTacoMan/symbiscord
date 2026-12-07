@@ -505,10 +505,13 @@ class Bridge:
             return []
         return [{"name": e.name, "id": e.id, "animated": e.animated, "available": e.available} for e in g.emojis]
 
-    async def forward(self, channel_id: int, message_id: int, to_channel: int) -> dict:
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
         src, dst = self._channel(channel_id), self._channel(to_channel)
+        # Message.forward() by hand, so the phone's nonce goes to Discord like a normal send.
+        ref = src.get_partial_message(message_id).to_reference(
+            fail_if_not_exists=True, type=discord.MessageReferenceType.forward)
         try:
-            m = await src.get_partial_message(message_id).forward(dst)
+            m = await dst.send(reference=ref, nonce=nonce)
         except discord.NotFound:
             raise BackendError(404, "unknown_message")
         except discord.Forbidden:

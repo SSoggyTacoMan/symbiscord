@@ -430,6 +430,11 @@ async def test_forward(env):
     again = await (await client.post("/forward", json=body, headers=H)).json()
     assert again["message"]["id"] == msg["id"]
     assert sum(1 for m in backend._history[int(EMPTY)] if m["id"] == msg["id"]) == 1
+    # Forwarding a forward passes the original on under one label, not two.
+    again2 = await (await client.post("/forward", json={"channel": EMPTY, "message": msg["id"], "to": GENERAL,
+                                                       "nonce": "fwd-4"}, headers=H)).json()
+    assert again2["message"]["html"] == msg["html"]
+    relay.bucket.tokens = relay.bucket.capacity  # the checks below are about refusals, not the limit
     bad = dict(body, to="123", nonce="fwd-2")
     assert (await client.post("/forward", json=bad, headers=H)).status == 404
     gone = dict(body, message="1", nonce="fwd-3")

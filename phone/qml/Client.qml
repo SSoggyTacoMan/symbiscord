@@ -95,6 +95,7 @@ Item {
     property bool pinsLoading: false
     property bool pinsFailed: false
     property int pinsGen: 0
+    property int emojiGen: 0              // bumped when the emoji cache is reset: late answers are dropped
 
     signal appended(int count, bool mine)
     signal prepended(int count)
@@ -292,6 +293,7 @@ Item {
         S.cache = {};
         S.cacheOrder = [];
         S.emojis = {};
+        emojiGen++;
         S.typing = {};
         S.outbox = [];
         S.drafts = {};
@@ -562,6 +564,7 @@ Item {
             S.unread = {};
             S.cache = {};
             S.emojis = {};
+            emojiGen++;
             S.cacheOrder = [];
             S.typing = {};
             S.drafts = {};
@@ -1399,10 +1402,16 @@ Item {
     // Discord's own forward. One tap, one forward: a nonce keeps a resent request from
     // posting twice, and the relay counts it against the send limit.
     function forward(cid, mid, to, done) {
-        messageAction("/forward", { channel: cid, message: mid, to: to, nonce: U.nonce() }, function (ok, d) {
-            if (!ok) client.notice("Not forwarded: " + d + ".");
+        var conn = connectionId;
+        request("POST", "/forward", { channel: cid, message: mid, to: to, nonce: U.nonce() }, function (status, d) {
+            if (conn !== client.connectionId) return;
+            var ok = status === 200;
+            // No answer: it may have gone through. Say so, so a second tap is a choice.
+            if (status === 0) client.notice("No answer: check the chat before forwarding again.");
+            else if (!ok) client.notice("Not forwarded: " + (status === 429 ? "Too fast: wait a moment"
+                                         : d && d.detail ? d.detail : (d && d.error ? d.error : "error " + status)) + ".");
             if (done) done(ok);
-        });
+        }, 20000);
     }
 
     // Where Forward can send to: recent DMs first, then this server's channels, never the
@@ -1526,9 +1535,9 @@ Item {
         var ch = S.channels[cid];
         var gid = ch ? ch.guild : "";
         if (gid !== "" && S.emojis[gid]) { done(S.emojis[gid]); return; }
-        var conn = connectionId;
+        var conn = connectionId, gen = emojiGen;
         request("GET", "/emojis?channel=" + cid, null, function (status, d) {
-            if (conn !== client.connectionId) return;
+            if (conn !== client.connectionId || gen !== client.emojiGen) return;
             if (status !== 200 || !d || !d.emojis) { done(null); return; }
             if (gid !== "") S.emojis[gid] = d.emojis;
             done(d.emojis);

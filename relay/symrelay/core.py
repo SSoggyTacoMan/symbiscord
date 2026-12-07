@@ -79,7 +79,7 @@ class Backend(Protocol):
     async def edit(self, channel_id: int, message_id: int, content: str) -> dict: ...
     async def delete(self, channel_id: int, message_id: int) -> None: ...
     async def react(self, channel_id: int, message_id: int, emoji: str, on: bool) -> None: ...
-    async def forward(self, channel_id: int, message_id: int, to_channel: int) -> dict: ...
+    async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict: ...
     async def send_photo(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes, filename: str
     ) -> dict: ...
@@ -356,10 +356,17 @@ class Relay:
 
     async def forward(self, channel_id: int, message_id: int, to_channel: int, nonce: str | None) -> dict:
         """Discord's own forward: the message shows up in `to_channel` with a Forwarded label.
-        Counted against the send limit like any message."""
-        if self.backend.channel_info(channel_id) is None or self.backend.channel_info(to_channel) is None:
+        Counted against the send limit like any message. A repeated nonce gets the first answer
+        even if the source channel has since become unreadable."""
+        if self.backend.channel_info(to_channel) is None:
             raise BackendError(404, "unknown_channel")
-        return await self._once(nonce, lambda: self.backend.forward(channel_id, message_id, to_channel))
+
+        async def post() -> dict:
+            if self.backend.channel_info(channel_id) is None:
+                raise BackendError(404, "unknown_channel")
+            return await self.backend.forward(channel_id, message_id, to_channel, nonce)
+
+        return await self._once(nonce, post)
 
     async def send_photo(
         self, channel_id: int, content: str, nonce: str | None, reply_to: int | None, data: bytes
