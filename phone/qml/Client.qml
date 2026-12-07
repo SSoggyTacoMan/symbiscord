@@ -34,6 +34,7 @@ Item {
     property bool signedIn: true          // relay is signed in to a Discord account
 
     // ---- navigation ----------------------------------------------------------
+    property string meId: ""             // your Discord id (keys per-account settings); a string, never a real
     property string meName: ""
     property string meAvatar: ""
     property bool statusPending: false
@@ -83,6 +84,7 @@ Item {
     }
 
     property alias dmModel: dmModel
+    property alias chatModel: chatModel
     property alias mentionModel: mentionModel
     property alias pinModel: pinModel
 
@@ -122,6 +124,7 @@ Item {
 
     ListModel { id: guildModel }      // gid, name, icon, unread, mentions, hasUnread (servers only)
     ListModel { id: dmModel }         // cid, name, icon, kind, unread, mentions, hasUnread (most recent first)
+    ListModel { id: chatModel }       // cid, name, sub, icon, unread, mentions, hasUnread: Home's Chats tab (syncChats)
     ListModel { id: mentionModel }    // U.toItem() + cid, where
     ListModel { id: pinModel }        // U.toItem()
 
@@ -558,6 +561,7 @@ Item {
         seq = d.seq;
         ready = d.ready;
         stopped = d.stopped || "";
+        meId = d.me && d.me.id ? String(d.me.id) : "";
         meName = d.me ? d.me.name : "";
         meAvatar = d.me && d.me.avatar ? d.me.avatar : "";
         signedIn = d.signed_in !== false;
@@ -581,6 +585,8 @@ Item {
             channelModel.clear();
             messageModel.clear();
             dmModel.clear();
+            chatModel.clear();
+            S.touched = {};
             mentionsGen++;
             pinsGen++;
             mentionsLoading = false;
@@ -711,6 +717,107 @@ Item {
                              unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread });
         }
         dmTotals();
+        syncChats();
+    }
+
+    // ---- Chats (Home's first tab): one list like Discord's Wear OS app. Every DM, plus
+    // the server channels that pinged you or that you opened in the last week (at most
+    // chatOpensMax of them), so busy servers don't flood it. Order: rankChats.
+    property int chatOpensMax: 6
+    property int chatOpenDays: 7
+    property bool chatsDirty: false       // an unread event touched Chats; synced after the batch
+
+    function chatOpens() {
+        if (S.opens === null || S.opensFor !== meId) {
+            var o = {};
+            try { if (meId !== "") o = JSON.parse(setting("chatOpens." + meId, "{}")); } catch (e) { o = {}; }
+            S.opens = o && typeof o === "object" ? o : {};
+            S.opensFor = meId;
+        }
+        return S.opens;
+    }
+
+    // A server channel you opened: remember it (the newest chatOpensMax, last chatOpenDays days).
+    function noteChatOpen(cid) {
+        var now = new Date().getTime();
+        S.touched[cid] = now;
+        var c = S.channels[cid];
+        if (!c || c.guild === dmGuild || meId === "") { syncChats(); return; }
+        var o = chatOpens(), keys = [];
+        o[cid] = now;
+        for (var k in o) {
+            if (now - o[k] > chatOpenDays * 86400000 || !S.channels[k]) delete o[k];
+            else keys.push(k);
+        }
+        keys.sort(function (a, b) { return o[b] - o[a]; });
+        for (var i = chatOpensMax; i < keys.length; i++) delete o[keys[i]];
+        setSetting("chatOpens." + meId, JSON.stringify(o));
+        syncChats();
+    }
+
+    // DECISION POINT for the owner: the order of the Chats tab.
+    // rows: [{cid, mentions, hasUnread, t: last new message or open (ms, 0 if none this
+    // session), order: Discord's DM order (newest first; server channels after the DMs)}].
+    // Default: pings first, then unread, then what moved most recently, then Discord's order.
+    function rankChats(rows) {
+        rows.sort(function (a, b) {
+            return (b.mentions > 0 ? 1 : 0) - (a.mentions > 0 ? 1 : 0)
+                || (b.hasUnread ? 1 : 0) - (a.hasUnread ? 1 : 0)
+                || b.t - a.t
+                || a.order - b.order;
+        });
+        return rows;
+    }
+
+    function guildOf(gid) {
+        for (var i = 0; i < S.guilds.length; i++) if (S.guilds[i].id === gid) return S.guilds[i];
+        return null;
+    }
+
+    function chatRow(cid, order, t) {
+        var c = S.channels[cid];
+        var u = S.unread[cid] || { unread: 0, mentions: 0, has_unread: false };
+        var dm = c.guild === dmGuild, g = dm ? null : guildOf(c.guild);
+        return { cid: cid, mentions: u.mentions, hasUnread: u.has_unread, t: t, order: order,
+                 row: { cid: cid, name: dm ? c.name : prefixFor(c.kind) + c.name, sub: g ? g.name : "",
+                        icon: dm ? (c.icon || "") : (g && g.icon ? g.icon : ""),
+                        unread: u.unread, mentions: u.mentions, hasUnread: u.has_unread } };
+    }
+
+    // Rebuild the Chats order and patch chatModel in place: a new message usually moves one
+    // row, so the list keeps its delegates and scroll position instead of being rebuilt.
+    function syncChats() {
+        var rows = [], seen = {}, i, cid;
+        var dms = S.order[dmGuild] || [];
+        for (i = 0; i < dms.length; i++) {
+            cid = dms[i];
+            if (!S.channels[cid]) continue;
+            seen[cid] = true;
+            rows.push(chatRow(cid, i, S.touched[cid] || 0));
+        }
+        var now = new Date().getTime(), o = chatOpens();
+        for (cid in S.channels) {
+            if (seen[cid]) continue;
+            var u = S.unread[cid];
+            var opened = o[cid] && now - o[cid] <= chatOpenDays * 86400000 ? o[cid] : 0;
+            if (!opened && !(u && u.mentions > 0)) continue;
+            rows.push(chatRow(cid, 100000, Math.max(S.touched[cid] || 0, opened)));
+        }
+        rows = rankChats(rows);
+        for (i = 0; i < rows.length; i++) {
+            var r = rows[i].row, at = -1;
+            for (var j = i; j < chatModel.count; j++)
+                if (chatModel.get(j).cid === r.cid) { at = j; break; }
+            if (at < 0) { chatModel.insert(i, r); continue; }
+            if (at !== i) chatModel.move(at, i, 1);
+            var cur = chatModel.get(i);
+            if (cur.unread !== r.unread) chatModel.setProperty(i, "unread", r.unread);
+            if (cur.mentions !== r.mentions) chatModel.setProperty(i, "mentions", r.mentions);
+            if (cur.hasUnread !== r.hasUnread) chatModel.setProperty(i, "hasUnread", r.hasUnread);
+            if (cur.name !== r.name) chatModel.setProperty(i, "name", r.name);
+            if (cur.icon !== r.icon) chatModel.setProperty(i, "icon", r.icon);
+        }
+        while (chatModel.count > rows.length) chatModel.remove(chatModel.count - 1);
     }
 
     function dmTotals() {
@@ -878,9 +985,14 @@ Item {
                 bootstrap(null);
             }
         }
+        if (chatsDirty) {          // once per batch: a busy poll can carry many unread events
+            chatsDirty = false;
+            syncChats();
+        }
     }
 
     function applyUnread(e) {
+        var prevUnread = S.unread[e.channel] || { unread: 0, mentions: 0, has_unread: false };
         S.unread[e.channel] = { unread: e.unread, mentions: e.mentions, has_unread: e.has_unread };
         var i;
         for (i = 0; i < channelModel.count; i++) {
@@ -892,6 +1004,12 @@ Item {
             }
         }
         var ch = S.channels[e.channel];
+        // Chats: a new message moves its row up. DMs say so (`activity`); a server channel
+        // only matters there if it pinged you or you opened it lately (else skip the work).
+        if (ch && (e.activity || e.unread > prevUnread.unread || e.mentions > prevUnread.mentions))
+            S.touched[e.channel] = new Date().getTime();
+        if (ch && (ch.guild === dmGuild || e.mentions > 0 || prevUnread.mentions > 0 || chatOpens()[e.channel]))
+            chatsDirty = true;
         if (ch && ch.guild === dmGuild) {
             if (e.activity) moveDmToTop(e.channel);
             updateDmRow(e.channel, S.unread[e.channel]);
@@ -1111,6 +1229,7 @@ Item {
         setSetting("lastGuildName", currentGuildName);
         setSetting("lastChannelName", c.name);
         setSetting("lastChannelPrefix", currentChannelPrefix);
+        noteChatOpen(cid);
         channelOpened(cid);
 
         var cached = S.cache[cid];
