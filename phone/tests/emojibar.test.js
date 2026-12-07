@@ -92,3 +92,13 @@ test("which reactions are yours", () => {
     assert.deepEqual({ ...eb.mine("") }, {});
     assert.deepEqual({ ...eb.mine("{bad") }, {});
 });
+
+test("a server emoji is matched by its id, so a rename keeps it ringed", () => {
+    const { eb } = load();
+    const json = JSON.stringify([{ key: "newname:42", n: 1, me: true }, { key: "👍", n: 1, me: true }]);
+    const have = eb.mine(json);
+    assert.equal(have[eb.reactionId("oldname:42")], true);
+    assert.equal(have[eb.reactionId("👍")], true);
+    assert.equal(have[eb.reactionId("other:43")], undefined);
+    assert.equal(eb.reactionId("❤️"), "❤️");      // emoji keys are unchanged
+});

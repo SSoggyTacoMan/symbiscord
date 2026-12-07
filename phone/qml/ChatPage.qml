@@ -256,7 +256,7 @@ Page {
         var keys = rankEmoji(client.emojiUses(), defaults, client.currentGuild, 5);
         var have = EB.mine(reactionsJson);
         for (var j = 0; j < keys.length; j++)
-            barModel.append({ key: keys[j], src: emojiSource(keys[j]), picked: !!have[keys[j]] });
+            barModel.append({ key: keys[j], src: emojiSource(keys[j]), picked: !!have[EB.reactionId(keys[j])] });
     }
 
     function reactFromBar(key, picked) {

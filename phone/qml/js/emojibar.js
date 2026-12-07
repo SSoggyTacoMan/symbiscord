@@ -45,13 +45,20 @@ function picture(key, bundledList, base, size) {
     return { media: "/media?s=" + size + "&u=" + encodeURIComponent(base + name + ".png") };
 }
 
-// Which emoji is yours on this message: {key: true} from the message's reactions JSON.
+// What identifies a reaction: a server emoji's id (its name can change), else the emoji.
+function reactionId(key) {
+    key = String(key);
+    var custom = /^[\w~]{1,32}:(\d{1,20})$/.exec(key);
+    return custom ? "id:" + custom[1] : key;
+}
+
+// Which emoji is yours on this message: {reactionId(key): true} from the reactions JSON.
 function mine(reactionsJson) {
     var out = {};
     var rs = [];
     try { rs = reactionsJson ? JSON.parse(reactionsJson) : []; } catch (e) { rs = []; }
     for (var i = 0; i < rs.length; i++)
-        if (rs[i] && rs[i].me) out[String(rs[i].key)] = true;
+        if (rs[i] && rs[i].me) out[reactionId(rs[i].key)] = true;
     return out;
 }
 

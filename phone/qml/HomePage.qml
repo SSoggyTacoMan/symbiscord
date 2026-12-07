@@ -68,7 +68,7 @@ Page {
         width: parent.width
         TabButton {
             tab: dmsTab
-            text: page.client && page.client.dmMentions > 0 ? "Chats (" + page.client.dmMentions + ")" : "Chats"
+            text: page.client && page.client.chatMentions > 0 ? "Chats (" + page.client.chatMentions + ")" : "Chats"
         }
         TabButton { tab: serversTab; text: "Servers" }
         TabButton { tab: mentionsTab; text: "Mentions" }

@@ -45,6 +45,7 @@ Item {
     property string myStatus: "online"    // online | idle | dnd | invisible (the account's)
     property int dmMentions: 0            // unread pings across DMs, for the DMs tab
     property int dmUnread: 0              // DM conversations with anything unread
+    property int chatMentions: 0          // unread pings across the Chats tab (muted ones too), for its label
     property string currentGuild: ""
     property string currentGuildName: ""
     property string currentChannel: ""
@@ -311,8 +312,11 @@ Item {
         channelModel.clear();
         messageModel.clear();
         dmModel.clear();
+        chatModel.clear();
+        S.touched = {};
         dmMentions = 0;
         dmUnread = 0;
+        chatMentions = 0;
         meAvatar = "";
         confirmStatus("online");
         currentGuild = "";
@@ -581,6 +585,7 @@ Item {
             S.outbox = [];
             S.lastTypingSent = 0;
             setSetting("drafts", "");           // the next account must not see these
+            clearMutes();
             outboxGen++;                        // pending 429 retries belong to no one
             guildModel.clear();
             channelModel.clear();
@@ -605,6 +610,7 @@ Item {
             confirmStatus("online");
             dmMentions = 0;
             dmUnread = 0;
+            chatMentions = 0;
             currentGuild = "";
             currentGuildName = "";
             currentChannel = "";
@@ -723,7 +729,7 @@ Item {
 
     // ---- Chats (Home's first tab): one list like Discord's Wear OS app. Every DM, plus
     // the server channels that pinged you or that you opened in the last week (at most
-    // chatOpensMax of them), so busy servers don't flood it. Order: rankChats.
+    // chatOpensMax server channels in all), so busy servers don't flood it. Order: rankChats.
     property int chatOpensMax: 6
     property int chatOpenDays: 7
     property bool chatsDirty: false       // an unread event touched Chats; synced after the batch
@@ -805,6 +811,15 @@ Item {
             rows.push(chatRow(cid, 100000, Math.max(S.touched[cid] || 0, opened)));
         }
         rows = rankChats(rows);
+        // At most chatOpensMax server channels, pings included: keep the highest ranked.
+        var kept = [], servers = 0, pings = 0;
+        for (i = 0; i < rows.length; i++) {
+            if (S.channels[rows[i].cid].guild !== dmGuild && ++servers > chatOpensMax) continue;
+            kept.push(rows[i]);
+            pings += rows[i].mentions;
+        }
+        rows = kept;
+        chatMentions = pings;
         for (i = 0; i < rows.length; i++) {
             var r = rows[i].row, at = -1;
             for (var j = i; j < chatModel.count; j++)
@@ -816,6 +831,7 @@ Item {
             if (cur.mentions !== r.mentions) chatModel.setProperty(i, "mentions", r.mentions);
             if (cur.hasUnread !== r.hasUnread) chatModel.setProperty(i, "hasUnread", r.hasUnread);
             if (cur.name !== r.name) chatModel.setProperty(i, "name", r.name);
+            if (cur.sub !== r.sub) chatModel.setProperty(i, "sub", r.sub);
             if (cur.icon !== r.icon) chatModel.setProperty(i, "icon", r.icon);
         }
         while (chatModel.count > rows.length) chatModel.remove(chatModel.count - 1);
@@ -1026,7 +1042,7 @@ Item {
                 }
             }
         }
-        if (e.ping && pingAllowedIn(e.channel)) {
+        if (e.ping && pingAllowedIn(e.channel, e.guild)) {
             var pch = S.channels[e.channel];
             var pname = String(e.ping.channel_name || "");
             if (pch && (pch.kind === "dm" || pch.kind === "group")) {
@@ -1056,10 +1072,12 @@ Item {
         setSetting("muted", "");
         muteRev++;
     }
-    function pingAllowedIn(cid) {
+    // gid: the event's server, for a channel this session doesn't know yet ("0" = DMs).
+    function pingAllowedIn(cid, gid) {
         var ch = S.channels[cid];
-        var dm = !ch || ch.guild === dmGuild;
-        return Mute.pingAllowed(Mute.has(S.muted, cid), !dm && Mute.has(S.muted, ch.guild), dm);
+        var g = ch ? ch.guild : String(gid || dmGuild);
+        var dm = g === dmGuild;
+        return Mute.pingAllowed(Mute.has(S.muted, cid), !dm && Mute.has(S.muted, g), dm);
     }
 
     function updateTyping() {

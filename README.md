@@ -207,7 +207,7 @@ password.
 | M2 send | Done: rate limit with 429, nonces, failure states |
 | M3 comfort | Done: unread, mention tone, avatars/media, polish. Phone-only mute (7 Node tests), profile-aware tone and background pop-ups written, untested on hardware |
 | M4 packaging | Done: the `.sis` builds in CI on a Windows runner; each successful build of a `phone/` change on `main` becomes a [release](../../releases) (a newer push cancels an older build) |
-| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 80 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
+| Direct mode | Built: in-app relay (`phone/qml/js/direct.js`) + native layer; 81 Node tests incl. render, emoji, server emoji, forward, GIF and voice parity with the relay. Not yet run on an N8 |
 
 **Not verified on a real N8 yet:** everything under `phone/`. See the hardware checklist in
 [phone/README.md](phone/README.md#things-that-only-hardware-can-confirm).

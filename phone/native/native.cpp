@@ -669,8 +669,12 @@ static QString popupLine(const QString &s, int max)
         if (out.at(i).category() == QChar::Other_Control || out.at(i).category() == QChar::Other_Format)
             out[i] = QLatin1Char(' ');
     }
-    if (out.size() > max)
-        out = out.left(max - 1) + QChar(0x2026);
+    if (out.size() > max) {
+        int cut = max - 1;
+        if (cut > 0 && out.at(cut - 1).isHighSurrogate())
+            --cut;                         // don't split an emoji's surrogate pair
+        out = out.left(cut) + QChar(0x2026);
+    }
     return out;
 }
 
