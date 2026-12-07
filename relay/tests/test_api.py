@@ -417,7 +417,7 @@ async def test_pins(env):
 
 
 async def test_forward(env):
-    client, _, backend = env
+    client, relay, backend = env
     src = await backend.send_photo(int(GENERAL), "original caption", None, None, b"demo photo", "photo.jpg")
     body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "fwd-1"}
     r = await client.post("/forward", json=body, headers=H)
