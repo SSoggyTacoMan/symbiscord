@@ -626,6 +626,31 @@ def test_media_allows_only_the_pinned_twemoji_pictures():
         assert not allowed_media_url(u), u
 
 
+async def test_media_serves_pinned_twemoji_at_the_reaction_bar_size(env, monkeypatch):
+    client, *_ = env
+    base = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.3/assets/"
+    emoji_url = base + "72x72/1f991.png"
+    jpeg = _jpeg()
+    requests = []
+
+    async def fake_image(self, url, size, circle):
+        requests.append((url, size, circle))
+        return jpeg
+
+    monkeypatch.setattr(MediaCache, "image", fake_image)
+    response = await client.get("/media", params={"u": emoji_url, "s": "32"}, headers=H)
+    assert response.status == 200
+    assert response.content_type == "image/jpeg"
+    assert await response.read() == jpeg
+
+    # jsDelivr also serves these assets, but the reaction bar only needs 72x72 PNGs.
+    for other_asset in ("svg/1f991.svg", "72x72/1f991.webp"):
+        response = await client.get("/media", params={"u": base + other_asset, "s": "32"}, headers=H)
+        assert response.status == 400
+
+    assert requests == [(emoji_url, 32, False)]
+
+
 async def test_gif_search_for_the_picker(env):
     client, *_ = env
     body = await (await client.get("/gifs", params={"q": "  happy   cat "}, headers=H)).json()
