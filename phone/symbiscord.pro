@@ -42,7 +42,8 @@ symbian {
     TARGET.EPOCHEAPSIZE = 0x40000 0x4000000
     TARGET.EPOCSTACKSIZE = 0x14000
 
-    LIBS += -lavkon -leikcore -lcone
+    # apgrfx + ws32: TApaTask (hide in the background / bring to the front, like Messaging).
+    LIBS += -lavkon -leikcore -lcone -lapgrfx -lws32
     # libz: zlib-stream gateway compression. random: TRandom::SecureRandomL.
     LIBS += -llibz -lrandom
     # mbedTLS and the QR encoder are C99 (stdbool, declarations in for loops).

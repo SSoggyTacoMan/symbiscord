@@ -33,7 +33,8 @@ Page {
     }
 
     tools: ToolBarLayout {
-        ToolButton { iconSource: "toolbar-back"; onClicked: Qt.quit() }
+        // Hides like Messaging (main.qml backAtHome); Options -> Exit really quits.
+        ToolButton { iconSource: "toolbar-back"; onClicked: page.app.leaveHome() }
         ToolButton {
             iconSource: "toolbar-refresh"
             visible: tabs.currentTab === mentionsTab

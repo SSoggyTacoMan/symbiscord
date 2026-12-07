@@ -20,7 +20,12 @@
 #include <random.h>
 #include <akndiscreetpopup.h>   // avkon: system pop-ups (Symbian^3 and later)
 #include <aknsconstants.h>      // KAknsIIDNone
+#include <eikcmobs.h>           // MEikCommandObserver: told when a pop-up is tapped
+#include <eikenv.h>
+#include <apgtask.h>            // TApaTask: send to background / bring to front
 #endif
+#include <QtGui/QApplication>
+#include <QtGui/QWidget>
 
 // Shared with the network threads (image provider): guarded by g_lock.
 static QMutex g_lock;
@@ -62,7 +67,8 @@ bool Native::secureRandomBytes(int n, QByteArray *out)
 // ---------------------------------------------------------------- headers / hosts
 
 Native::Native(QObject *parent)
-    : QObject(parent), m_thread(0), m_key(0), m_nam(0), m_nextHttp(0), m_gallery(0)
+    : QObject(parent), m_thread(0), m_key(0), m_nam(0), m_nextHttp(0), m_gallery(0),
+      m_popupObserver(0), m_nextPopup(0)
 {
 }
 
@@ -678,22 +684,102 @@ static QString popupLine(const QString &s, int max)
     return out;
 }
 
-void Native::systemNotify(const QString &title, const QString &text)
+static const int POPUP_CMD_BASE = 0x5C0D0000;
+
+#ifdef Q_OS_SYMBIAN
+// The system calls ProcessCommandL(commandId) when the user taps a pop-up we showed.
+// It runs inside an Avkon active object: hand it to Qt's event loop and return, so
+// nothing in QML can leave (throw) through Symbian code.
+class PopupObserver : public MEikCommandObserver
+{
+public:
+    explicit PopupObserver(Native *n) : m_native(n) {}
+    void ProcessCommandL(TInt aCommandId) { m_native->popupTapped(aCommandId); }
+private:
+    Native *m_native;
+};
+#else
+class PopupObserver {};
+#endif
+
+void Native::popupTapped(int commandId)
+{
+    // Only ids we handed out. Avkon reserves its own command ids (such as the
+    // close command, EAknDiscreetPopupCmdClose); those, and stale ids, must not
+    // bring the app forward.
+    if (!m_popupTags.contains(commandId))
+        return;
+    const QString tag = m_popupTags.take(commandId);  // one tap per pop-up
+    // Queued: we're called from inside Symbian's active scheduler.
+    QMetaObject::invokeMethod(this, "notificationTapped", Qt::QueuedConnection, Q_ARG(QString, tag));
+}
+
+void Native::systemNotify(const QString &title, const QString &text, const QString &tag)
 {
 #ifdef Q_OS_SYMBIAN
     const QString t = popupLine(title, 40);
     const QString b = popupLine(text, 100);
     TPtrC tDes(reinterpret_cast<const TUint16 *>(t.utf16()), t.length());
     TPtrC bDes(reinterpret_cast<const TUint16 *>(b.utf16()), b.length());
+    if (!m_popupObserver)
+        m_popupObserver = new PopupObserver(this);  // never deleted: a pop-up still on screen holds it
+    // Our command ids live in their own range, far from 0 ("no command") and from
+    // Avkon's reserved ids. Keep only the last few tags, so a long day of pings
+    // doesn't grow the table.
+    const int n = m_nextPopup++;
+    const int cmd = POPUP_CMD_BASE + (n & 0xFFFF);
+    m_popupTags.remove(POPUP_CMD_BASE + ((n - 8) & 0xFFFF));
+    m_popupTags.insert(cmd, tag.left(32));
     // A *global* popup is drawn by the system, so it shows while Symbiscord is in the
-    // background. Our app UID (TARGET.UID3 in symbiscord.pro) asks the system to bring
-    // the app forward when the popup is tapped; a Qt app has no Avkon views, so
-    // whether that works is a hardware-checklist item.
+    // background. Tapping it calls our observer, which brings the app forward on that
+    // conversation (QML: app.openFromPopup). The app UID (TARGET.UID3 in
+    // symbiscord.pro) is a second way for the system to bring us forward.
     const TUid app = TUid::Uid(0xE0D15C0D);
     TRAP_IGNORE(CAknDiscreetPopup::ShowGlobalPopupL(tDes, bDes, KAknsIIDNone, KNullDesC,
-                                                    0, 0, 0, 0, NULL, app, KNullUid));
+                                                    0, 0, 0, cmd, m_popupObserver, app, KNullUid));
 #else
     Q_UNUSED(title);
     Q_UNUSED(text);
+    Q_UNUSED(tag);
+#endif
+}
+
+// ---------------------------------------------------------------- background / front
+
+void Native::sendToBackground()
+{
+#ifdef Q_OS_SYMBIAN
+    // What the task switcher does: our window group goes behind the others. The app
+    // keeps running, so the long-poll (and the pop-ups) carry on.
+    CEikonEnv *env = CEikonEnv::Static();
+    if (!env)
+        return;
+    TApaTask task(env->WsSession());
+    task.SetWgId(env->RootWin().Identifier());
+    task.SendToBackground();
+#else
+    if (QWidget *w = QApplication::activeWindow())
+        w->showMinimized();
+#endif
+}
+
+void Native::bringToForeground()
+{
+#ifdef Q_OS_SYMBIAN
+    CEikonEnv *env = CEikonEnv::Static();
+    if (!env)
+        return;
+    TApaTask task(env->WsSession());
+    task.SetWgId(env->RootWin().Identifier());
+    task.BringToForeground();
+#else
+    QWidgetList all = QApplication::topLevelWidgets();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i)->isVisible() || all.at(i)->isMinimized()) {
+            all.at(i)->showNormal();
+            all.at(i)->raise();
+            all.at(i)->activateWindow();
+        }
+    }
 #endif
 }

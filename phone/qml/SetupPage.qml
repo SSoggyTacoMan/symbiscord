@@ -7,6 +7,7 @@ import "js/config.js" as C
 
 Page {
     id: page
+    objectName: "setup"
     property variant client
     property variant app
     property bool firstRun: true
