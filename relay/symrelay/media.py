@@ -102,6 +102,10 @@ def shrink_gif(data: bytes, size: int) -> bytes:
 
 # ---------------------------------------------------------------------- voice (ffmpeg)
 VOICE_MAX_SECS = 300
+# ffmpeg guesses the input format from the bytes, and some formats (HLS playlists, concat
+# lists, image sequences) make it open other files or URLs. Anyone in a server can post such
+# a file as "audio", so only real audio containers are read, and only from the temp file.
+FFMPEG_FORMATS = "ogg,mp3,mov,matroska,wav,amr,aac,flac"
 
 
 def _ffmpeg() -> str:
@@ -121,7 +125,9 @@ def _run_ffmpeg(data: bytes, args: list[str], suffix: str = ".in") -> bytes:
     with tempfile.NamedTemporaryFile(suffix=suffix) as f:
         f.write(data)
         f.flush()
-        p = subprocess.run([_ffmpeg(), "-v", "error", "-nostdin", "-i", f.name, "-vn", "-t", str(VOICE_MAX_SECS), *args,
+        p = subprocess.run([_ffmpeg(), "-v", "error", "-nostdin",
+                            "-protocol_whitelist", "file", "-format_whitelist", FFMPEG_FORMATS,
+                            "-i", f.name, "-vn", "-t", str(VOICE_MAX_SECS), *args,
                             "pipe:1"], capture_output=True, timeout=120)
     if p.returncode != 0 or not p.stdout:
         raise ValueError("couldn't convert the audio: " + p.stderr.decode("utf-8", "replace")[-200:])
@@ -174,8 +180,14 @@ def _circle(img: Image.Image, size: int) -> Image.Image:
     return out
 
 
+SHRINK_MAX_PIXELS = 30_000_000  # an 8 MB file can claim far more; check before decoding
+
+
 def shrink(data: bytes, size: int, circle: bool) -> bytes:
     with Image.open(io.BytesIO(data)) as im:
+        w, h = im.size  # read from the header: nothing is decoded yet
+        if w < 1 or h < 1 or w * h > SHRINK_MAX_PIXELS:
+            raise ValueError("picture too large")
         im.seek(0)  # first frame of GIF/animated WebP
         im = ImageOps.exif_transpose(im)
         rgba = im.convert("RGBA")
