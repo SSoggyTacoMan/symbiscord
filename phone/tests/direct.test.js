@@ -1404,6 +1404,83 @@ test("forward: Discord's message reference type 1, nonce de-duplication, refusal
     assert.equal(d.run("POST", "/forward", { channel: GENERAL, message: src }).status, 400);
 });
 
+test("forward: pending retries share a refusal and can retry with the same nonce", () => {
+    const d = boot();
+    const source = snow(Date.UTC(2026, 11, 3, 11), 1);
+    const body = { channel: DM, message: source, to: GENERAL, nonce: "dm-forward" };
+    const request = () => d.req("POST", "/forward", body);
+    const posts = () => d.env.calls.filter((r) => r.method === "POST" && r.url.endsWith("/messages"));
+    const first = request(), duplicate = request();
+    d.env.flush();
+    assert.equal(first.done, false);
+    assert.equal(duplicate.done, false);
+    assert.equal(posts().length, 1);
+    assert.deepEqual(posts()[0].body.message_reference,
+        { type: 1, message_id: source, channel_id: DM, fail_if_not_exists: true });
+
+    posts()[0].cb(403, JSON.stringify({ message: "Missing permissions" }));
+    d.env.flush();
+    for (const r of [first, duplicate]) {
+        assert.equal(r.status, 403);
+        assert.equal(r.data.error, "forbidden");
+    }
+
+    const retry = request();
+    d.env.flush();
+    assert.equal(posts().length, 2);
+    const id = snow(d.env.t, 1);
+    posts()[1].cb(200, JSON.stringify(msg(id, GENERAL, ME, "", {
+        guild_id: GUILD,
+        message_reference: posts()[1].body.message_reference,
+        message_snapshots: [{ message: { content: "from a DM" } }],
+    })));
+    d.env.flush();
+    assert.equal(retry.status, 200);
+    assert.equal(retry.data.message.id, id);
+    assert.equal(retry.data.message.text, "from a DM");
+});
+
+test("forward: shares the message send budget without charging for nonce replays", () => {
+    let sent = 0;
+    const d = boot({ routes: [(r) => {
+        if (r.method === "POST" && r.url.endsWith("/messages"))
+            return [200, msg(snow(Date.UTC(2026, 11, 3, 12), ++sent), GENERAL, ME, r.body.content)];
+    }] });
+    const body = { channel: DM, message: "123", to: GENERAL, nonce: "forward-limit" };
+    const original = d.run("POST", "/forward", body);
+    assert.equal(original.status, 200);
+    for (let i = 0; i < 3; i++)
+        assert.equal(d.run("POST", "/messages", { channel: GENERAL, content: "regular send" }).status, 200);
+
+    const replay = d.run("POST", "/forward", body);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.data, original.data);
+    const limited = d.run("POST", "/forward", { ...body, nonce: "fresh-forward" });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.data.error, "rate_limited");
+    assert.ok(limited.data.retry_after > 0);
+    assert.equal(sent, 4);
+});
+
+test("forward: renders a GIF-only snapshot with a label and without a reply preview", () => {
+    const { ctx } = boot();
+    const link = "https://cdn.discordapp.com/attachments/1/2/loop.gif";
+    const original = msg(snow(Date.UTC(2026, 11, 3, 11), 1), DM, ALICE, "original");
+    const payload = msg(snow(Date.UTC(2026, 11, 3, 12), 1), GENERAL, ME, "outer text", {
+        guild_id: GUILD,
+        message_reference: { type: 1, message_id: original.id, channel_id: DM },
+        referenced_message: original,
+        message_snapshots: [{ message: { content: link, embeds: [{ type: "gifv", url: link }] } }],
+    });
+    // Parse the payload in the VM, as the gateway does, so its arrays belong to that realm.
+    const rendered = vm.runInContext("renderMsg(" + JSON.stringify(payload) + ")", ctx);
+    assert.equal(rendered.text, "");
+    assert.equal(rendered.html, '<font color="#949ba4"><i>Forwarded</i></font>');
+    assert.equal(new URL(rendered.gif.src, "http://relay.test").searchParams.get("u"), link);
+    assert.equal(rendered.reply, null);
+    assert.equal(rendered.raw, undefined);
+});
+
 test("forwarded label matches relay/symrelay/render.py forwarded_html", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {
     const code = "import json,sys; from symrelay.render import forwarded_html; print(json.dumps([forwarded_html(s) for s in json.load(sys.stdin)]))";
     const inputs = ["", "hi <b>x</b>"];
@@ -1434,6 +1511,32 @@ test("emojis: the server's own, sorted, DMs empty, unknown channel refused", () 
     assert.deepEqual(d.run("GET", "/emojis?channel=" + DM).data.emojis, []);
     assert.equal(d.run("GET", "/emojis?channel=" + SECRET).status, 404);
     assert.equal(d.run("GET", "/emojis").status, 400);
+});
+
+test("emojis: a DM skips the guild lookup and a Discord failure is returned", () => {
+    const d = boot({ routes: [(r) => r.url.endsWith("/guilds/" + GUILD + "/emojis")
+        ? [503, { message: "Unavailable" }] : undefined] });
+    assert.deepEqual(d.run("GET", "/emojis?channel=" + DM).data, { channel: DM, emojis: [] });
+    assert.equal(d.env.calls.filter((r) => r.url.endsWith("/emojis")).length, 0);
+    const result = d.run("GET", "/emojis?channel=" + GENERAL);
+    assert.equal(result.status, 502);
+    assert.equal(result.data.error, "discord_error");
+});
+
+test("emojis: sorts and filters the full list before applying the 500 item cap", () => {
+    const boundary = { name: "A".repeat(32), id: "1".repeat(20), animated: true };
+    const raw = Array.from({ length: 501 }, (_, i) => {
+        const n = 500 - i;
+        return { name: "emoji_" + String(n).padStart(3, "0"), id: n + 1 };
+    });
+    raw.push(boundary, { name: "A".repeat(33), id: "1" }, { name: "another", id: "1".repeat(21) });
+    const d = boot({ routes: [(r) => r.url.endsWith("/guilds/" + GUILD + "/emojis") ? [200, raw] : undefined] });
+    const result = d.run("GET", "/emojis?channel=" + GENERAL);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data.emojis[0],
+        { key: boundary.name + ":" + boundary.id, label: ":" + boundary.name + ":", animated: true });
+    assert.deepEqual(result.data.emojis.slice(1).map((e) => e.key),
+        Array.from({ length: 499 }, (_, i) => "emoji_" + String(i).padStart(3, "0") + ":" + (i + 1)));
 });
 
 test("emojis match relay/symrelay/render.py emoji_choices", { skip: !fs.existsSync(PY) && "relay venv missing" }, () => {

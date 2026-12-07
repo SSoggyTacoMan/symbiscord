@@ -417,14 +417,15 @@ async def test_pins(env):
 
 
 async def test_forward(env):
-    client, relay, backend = env
-    src = backend._history[int(GENERAL)][-1]
+    client, _, backend = env
+    src = await backend.send_photo(int(GENERAL), "original caption", None, None, b"demo photo", "photo.jpg")
     body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "fwd-1"}
     r = await client.post("/forward", json=body, headers=H)
     assert r.status == 200
     msg = (await r.json())["message"]
     assert msg["channel"] == EMPTY and msg["mine"] and "raw" not in msg
     assert msg["text"] == src["text"]
+    assert msg["attachments"] == src["attachments"]
     assert msg["html"].startswith('<font color="#949ba4"><i>Forwarded</i></font>')
     # The same nonce again is the same forward, not a second one.
     again = await (await client.post("/forward", json=body, headers=H)).json()
@@ -440,6 +441,28 @@ async def test_forward(env):
     gone = dict(body, message="1", nonce="fwd-3")
     assert (await client.post("/forward", json=gone, headers=H)).status == 404
     assert (await client.post("/forward", json={"channel": GENERAL}, headers=H)).status == 400
+
+
+async def test_forward_and_send_share_rate_limit(env):
+    client, _, backend = env
+    src = backend._history[int(GENERAL)][-1]
+    body = {"channel": GENERAL, "message": src["id"], "to": EMPTY, "nonce": "shared-limit"}
+
+    first = await client.post("/forward", json=body, headers=H)
+    assert first.status == 200
+    forwarded = (await first.json())["message"]
+
+    sent = await client.post("/messages", json={"channel": GENERAL, "content": "ordinary send"}, headers=H)
+    assert sent.status == 200
+    retry = await client.post("/forward", json=body, headers=H)
+    assert retry.status == 200
+    assert (await retry.json())["message"] == forwarded
+
+    limited = await client.post("/forward", json=dict(body, nonce="new-forward"), headers=H)
+    assert limited.status == 429
+    error = await limited.json()
+    assert error["error"] == "rate_limited" and error["retry_after"] > 0
+    assert [m["id"] for m in backend._history[int(EMPTY)]] == [forwarded["id"]]
 
 
 async def test_emojis(env):
